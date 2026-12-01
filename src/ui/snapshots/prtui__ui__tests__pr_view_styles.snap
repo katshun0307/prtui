@@ -16,8 +16,13 @@ expression: styles(&term)
  2   9 "katshun" BOLD
  2  16 "  3d 前" fg=Indexed(245)
  2  24 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
- 3   0 "## 概要" BOLD
+ 3   0 "## 概要" fg=Cyan BOLD
+ 4   0 "- " fg=Cyan
+ 4   2 "[x]" fg=Green
+ 4   6 "`Foo`" fg=Magenta
+ 4  15 "**足す**" BOLD
  6   0 "```rust" fg=Indexed(245)
+ 7   0 "# not heading" fg=Magenta
  8   0 "```" fg=Indexed(245)
  9   0 "> 引用" fg=Indexed(245)
 11   0 "古い書き込み 3 件は省略. o でブラウザで見る" fg=Indexed(245)

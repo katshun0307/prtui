@@ -6,6 +6,7 @@ pub mod diff;
 pub mod label;
 pub mod linear;
 pub mod local;
+pub mod markdown;
 pub mod merge;
 pub mod op;
 pub mod pr;
