@@ -1,6 +1,5 @@
 ---
 source: src/ui/mod.rs
-assertion_line: 730
 expression: styles(&term)
 ---
  0   0 " o/r " BOLD
@@ -11,42 +10,42 @@ expression: styles(&term)
  1   1 " 1 自分 (4)  2 レビュー (0)  3 マージ予定 (0) " fg=Indexed(245)
  1  47 " 4 自分の issue (2) " BOLD | REVERSED
  2   0 " issue 2 件 PR 2 件 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
- 3   0 "  #         状態          優先度 CI      未解決 差分         Reviewer      担当         Local      Devin       更新 タイトル                                    " fg=Indexed(250) UNDERLINED
+ 3   0 "  #         タイトル                                     状態          優先度 CI      未解決 差分         Reviewer      担当         Local      Devin       更新" fg=Indexed(250) UNDERLINED
  4   0 "▶ " fg=Cyan bg=Indexed(237) BOLD
  4   2 "ENG-1    " bg=Indexed(237) BOLD
  4  11 " " bg=Indexed(237)
- 4  12 "● " fg=Rgb(242, 201, 76) bg=Indexed(237)
- 4  14 "In Progress " bg=Indexed(237)
- 4  26 "High  " fg=Yellow bg=Indexed(237)
- 4  32 "                                           alice                               " bg=Indexed(237)
- 4 111 "4h  " fg=Indexed(245) bg=Indexed(237)
- 4 115 " " bg=Indexed(237)
- 4 116 "土台と画面を作る                            " bg=Indexed(237) BOLD
- 5  12 "Ready        " fg=Green
- 5  33 "✓ 2    " fg=Green
- 5  41 "0     " fg=Indexed(245)
- 5  48 "+10" fg=Green
- 5  52 "-1" fg=Red
- 5  61 "✓1 " fg=Green
- 5  64 "✎1" fg=Indexed(245)
- 5  88 "● 最新    " fg=Cyan
- 5 111 "3h  " fg=Indexed(245)
- 5 116 "└ " fg=Indexed(245)
- 6  12 "Draft        " fg=Indexed(245)
- 6  33 "● 1/2  " fg=Yellow
- 6  41 "2     " fg=Yellow BOLD
- 6  48 "+20" fg=Green
- 6  52 "-2" fg=Red
- 6  61 "未設定 " fg=Indexed(245)
- 6  88 "差分あり  " fg=Magenta
- 6 111 "2d  " fg=Indexed(245)
- 6 116 "  └ " fg=Indexed(245)
+ 4  12 "土台と画面を作る                            " bg=Indexed(237) BOLD
+ 4  56 " " bg=Indexed(237)
+ 4  57 "● " fg=Rgb(242, 201, 76) bg=Indexed(237)
+ 4  59 "In Progress " bg=Indexed(237)
+ 4  71 "High  " fg=Yellow bg=Indexed(237)
+ 4  77 "                                           alice                               " bg=Indexed(237)
+ 4 156 "4h  " fg=Indexed(245) bg=Indexed(237)
+ 5  12 "└ " fg=Indexed(245)
+ 5  57 "Ready        " fg=Green
+ 5  78 "✓ 2    " fg=Green
+ 5  86 "0     " fg=Indexed(245)
+ 5  93 "+10" fg=Green
+ 5  97 "-1" fg=Red
+ 5 106 "✓1 " fg=Green
+ 5 109 "✎1" fg=Indexed(245)
+ 5 133 "● 最新    " fg=Cyan
+ 5 156 "3h  " fg=Indexed(245)
+ 6  12 "  └ " fg=Indexed(245)
+ 6  57 "Draft        " fg=Indexed(245)
+ 6  78 "● 1/2  " fg=Yellow
+ 6  86 "2     " fg=Yellow BOLD
+ 6  93 "+20" fg=Green
+ 6  97 "-2" fg=Red
+ 6 106 "未設定 " fg=Indexed(245)
+ 6 133 "差分あり  " fg=Magenta
+ 6 156 "2d  " fg=Indexed(245)
  7   2 "ENG-12   " BOLD
- 7  12 "● " fg=Rgb(226, 226, 226)
- 7  26 "Urgent" fg=Red BOLD
- 7  75 "-           " fg=Indexed(245)
- 7 111 "1d  " fg=Indexed(245)
- 7 116 "まだ PR の無い issue                        " BOLD
+ 7  12 "まだ PR の無い issue                        " BOLD
+ 7  57 "● " fg=Rgb(226, 226, 226)
+ 7  71 "Urgent" fg=Red BOLD
+ 7 120 "-           " fg=Indexed(245)
+ 7 156 "1d  " fg=Indexed(245)
 19   0 " 詳細 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
 20   0 "ENG-1 " BOLD
 21   0 "state: " fg=Indexed(245)

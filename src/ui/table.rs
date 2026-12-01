@@ -183,11 +183,16 @@ const CUSTOM: &[Column] = &[
 
 /// Linear タブ. issue の行の後にその issue に紐づく open PR を字下げして並べる.
 /// 他人の PR が混ざるので Author を出し, issue の行では同じ列に issue の assignee を出す.
-/// issue の行の CI から Local までは空にする
+/// issue の行の CI から Local までは空にする. どの issue かを先に読めるよう, タイトルを番号の直後に置く
 const LINEAR: &[Column] = &[
     Column {
         issue: |_, i| Cell::from(i.identifier.clone()).bold(),
         ..col("#", 9, |_, p| Cell::from(format!("#{}", p.number)))
+    },
+    Column {
+        issue: |_, i| Cell::from(i.title.clone()).bold(),
+        nested: Some(nested_title_cell),
+        ..TITLE
     },
     Column {
         issue: |_, i| issue_state_cell(i),
@@ -214,11 +219,6 @@ const LINEAR: &[Column] = &[
     Column {
         issue: |_, i| Cell::from(ago(i.updated_at)).fg(DIM),
         ..UPDATED
-    },
-    Column {
-        issue: |_, i| Cell::from(i.title.clone()).bold(),
-        nested: Some(nested_title_cell),
-        ..TITLE
     },
 ];
 
