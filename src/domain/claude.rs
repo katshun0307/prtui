@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::domain::pr::Pr;
+
 /// 1 つのセッションの jsonl から抜き出した値
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClaudeSession {
     pub id: String,
-    /// 最初の `cwd`. jsonl はこの dir を符号化した dir に入るので, 再開はこの dir で行う
+    /// 再開する dir. jsonl が入っている `~/.claude/projects` の下の dir の名前に符号化が一致する cwd.
+    /// `pick_resume_dir` で選ぶ
     pub cwd: PathBuf,
     /// `/rename` で付けた名前. 無ければ Claude Code が付けた名前
     pub title: Option<String>,
@@ -142,6 +145,62 @@ impl Links {
             });
         }
     }
+
+    pub fn apply(&mut self, op: &LinkOp) {
+        match op {
+            LinkOp::Link { pr, session, at } => self.link(pr, session, *at),
+            LinkOp::Unlink { pr, session } => self.unlink(pr, session),
+        }
+    }
+}
+
+/// 紐づけの変更 1 つ. 保存の直前にファイルを読み直してから当てる. 同じ repo の prtui を 2 つ開いていても,
+/// もう一方が書いた変更を消さないため
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkOp {
+    Link {
+        pr: String,
+        session: String,
+        at: DateTime<Utc>,
+    },
+    Unlink {
+        pr: String,
+        session: String,
+    },
+}
+
+/// セッションを紐づける相手の PR. どのタブの PR でも開けるよう, 必要な値だけを写して持つ
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrRef {
+    pub number: u64,
+    pub url: String,
+    pub head: String,
+    pub base: String,
+}
+
+impl From<&Pr> for PrRef {
+    fn from(p: &Pr) -> Self {
+        Self {
+            number: p.number,
+            url: p.url.clone(),
+            head: p.head_ref_name.clone(),
+            base: p.base_ref_name.clone(),
+        }
+    }
+}
+
+impl PrRef {
+    /// head と base が同じ名前の PR (fork の `main` から本体の `main` へ, など) は,
+    /// ブランチ名ではメイン checkout の作業と区別できない
+    pub fn head_is_distinct(&self) -> bool {
+        self.head != self.base
+    }
+}
+
+/// 新しいセッションをメイン checkout で始めるか. PR の head をメイン checkout で checkout しているときだけ.
+/// head と base が同じ名前の PR では, checkout しているのが PR のブランチとは限らないので使わない
+pub fn use_main_checkout(current_branch: &str, pr: &PrRef) -> bool {
+    pr.head_is_distinct() && current_branch == pr.head
 }
 
 /// PR に紐づいたセッション
@@ -152,15 +211,16 @@ pub struct Linked<'a> {
     pub live: Option<&'a LiveSession>,
 }
 
-/// PR (URL と head ブランチ) に紐づくセッション. 手動の紐づけは除外より強く, 推定の紐づけは除外で消える.
+/// PR に紐づくセッション. 手動の紐づけは除外より強く, 推定の紐づけは除外で消える.
+/// ブランチ名での推定は head と base が違う PR だけで行う.
 /// 起動中で busy, 起動中, 停止の順に, その中は更新の新しい順に並べる
 pub fn sessions_for<'a>(
-    url: &str,
-    head: &str,
+    pr: &PrRef,
     all: &'a [ClaudeSession],
     live: &'a [LiveSession],
     links: &Links,
 ) -> Vec<Linked<'a>> {
+    let url = pr.url.as_str();
     let mut linked: Vec<Linked> = all
         .iter()
         .filter_map(|s| {
@@ -170,7 +230,7 @@ pub fn sessions_for<'a>(
                 return None;
             } else if s.pr_urls.contains(url) {
                 LinkSource::PrLink
-            } else if s.branches.contains(head) {
+            } else if pr.head_is_distinct() && s.branches.contains(&pr.head) {
                 LinkSource::Branch
             } else {
                 return None;
@@ -253,6 +313,18 @@ pub fn encode_project_dir(dir: &Path) -> String {
         .collect()
 }
 
+/// 再開する dir. jsonl の入っている dir の名前 (`project`) に符号化が一致する cwd を選ぶ.
+/// セッションの途中で worktree に入ったり出たりすると, 最初の cwd と jsonl の場所が一致しないため.
+/// cwd に無ければメイン checkout を試し, それも違えば最初の cwd
+pub fn pick_resume_dir(cwds: &[PathBuf], project: &str, main: &Path) -> Option<PathBuf> {
+    cwds.iter()
+        .map(PathBuf::as_path)
+        .chain([main])
+        .find(|c| encode_project_dir(c) == project)
+        .or(cwds.first().map(PathBuf::as_path))
+        .map(Path::to_path_buf)
+}
+
 /// 再開する dir を repo の dir からの相対で出す. repo の dir そのものなら `main`
 pub fn place(cwd: &Path, repo_dir: &Path) -> String {
     match cwd.strip_prefix(repo_dir) {
@@ -281,6 +353,15 @@ mod tests {
 
     const URL: &str = "https://github.com/o/r/pull/7";
 
+    fn feat() -> PrRef {
+        PrRef {
+            number: 7,
+            url: URL.into(),
+            head: "feat".into(),
+            base: "main".into(),
+        }
+    }
+
     #[test]
     fn links_by_pr_url_then_branch() {
         let mut by_url = session("a", 1);
@@ -295,7 +376,7 @@ mod tests {
             .insert("https://github.com/o/other/pull/7".into());
         let all = [by_url, by_branch, other_repo];
 
-        let got: Vec<(&str, LinkSource)> = sessions_for(URL, "feat", &all, &[], &Links::default())
+        let got: Vec<(&str, LinkSource)> = sessions_for(&feat(), &all, &[], &Links::default())
             .iter()
             .map(|l| (l.session.id.as_str(), l.source))
             .collect();
@@ -312,7 +393,7 @@ mod tests {
             })
             .to_vec();
         let lives = [live("idle", "idle"), live("busy", "busy")];
-        let linked = sessions_for(URL, "feat", &all, &lives, &Links::default());
+        let linked = sessions_for(&feat(), &all, &lives, &Links::default());
         let ids: Vec<&str> = linked.iter().map(|l| l.session.id.as_str()).collect();
         assert_eq!(ids, ["busy", "idle", "new", "old"]);
         assert_eq!(activity(&linked), Some((Activity::Busy, 4)));
@@ -334,7 +415,7 @@ mod tests {
         links.link(URL, "manual", at);
         links.link("https://github.com/o/other/pull/7", "other", at);
         let ids = |links: &Links| -> Vec<(String, LinkSource)> {
-            sessions_for(URL, "feat", &all, &[], links)
+            sessions_for(&feat(), &all, &[], links)
                 .iter()
                 .map(|l| (l.session.id.clone(), l.source))
                 .collect()
@@ -372,7 +453,7 @@ mod tests {
         let mut new = session("new", 2);
         new.branches.insert("feat-ci".into());
         let all = [linked_one, old, new];
-        let linked = sessions_for(URL, "feat", &all, &[], &Links::default());
+        let linked = sessions_for(&feat(), &all, &[], &Links::default());
         let ids = |q: &str| -> Vec<String> {
             attach_choices(&linked, &all, q)
                 .iter()
@@ -401,6 +482,60 @@ mod tests {
             serde_json::from_str::<Links>("{}").unwrap(),
             Links::default()
         );
+    }
+
+    /// head と base が同じ名前の PR はブランチ名で紐づけず, メイン checkout でも始めない
+    #[test]
+    fn same_head_and_base_is_not_branch_linked() {
+        let mut on_main = session("main", 1);
+        on_main.branches.insert("main".into());
+        let fork = PrRef {
+            head: "main".into(),
+            ..feat()
+        };
+        assert!(sessions_for(&fork, &[on_main], &[], &Links::default()).is_empty());
+        assert!(!use_main_checkout("main", &fork));
+        assert!(use_main_checkout("feat", &feat()));
+        assert!(!use_main_checkout("other", &feat()));
+    }
+
+    #[test]
+    fn resume_dir_matches_project_dir() {
+        let main = Path::new("/r");
+        let wt = PathBuf::from("/r/.claude/worktrees/x");
+        // main で始めて worktree に入ったセッションの jsonl が worktree 側にある
+        assert_eq!(
+            pick_resume_dir(&["/r".into(), wt.clone()], "-r--claude-worktrees-x", main),
+            Some(wt.clone())
+        );
+        // worktree の cwd しか無いが jsonl はメイン側にある
+        assert_eq!(
+            pick_resume_dir(std::slice::from_ref(&wt), "-r", main),
+            Some(PathBuf::from("/r"))
+        );
+        // どれも一致しなければ最初の cwd
+        assert_eq!(
+            pick_resume_dir(std::slice::from_ref(&wt), "-elsewhere", main),
+            Some(wt)
+        );
+        assert_eq!(pick_resume_dir(&[], "-elsewhere", main), None);
+    }
+
+    #[test]
+    fn link_ops_apply() {
+        let mut links = Links::default();
+        let at = Utc::now();
+        links.apply(&LinkOp::Link {
+            pr: URL.into(),
+            session: "s".into(),
+            at,
+        });
+        assert!(links.is_linked(URL, "s"));
+        links.apply(&LinkOp::Unlink {
+            pr: URL.into(),
+            session: "s".into(),
+        });
+        assert!(!links.is_linked(URL, "s") && links.is_excluded(URL, "s"));
     }
 
     #[test]

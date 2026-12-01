@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ratatui::widgets::{ListState, TableState};
 
 use crate::domain::claude::{
-    ClaudeSession, Linked, Links, LiveSession, attach_choices, sessions_for,
+    ClaudeSession, Linked, Links, LiveSession, PrRef, attach_choices, sessions_for,
 };
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::copy::CopyItem;
@@ -230,31 +230,24 @@ pub struct MergeMenu {
 /// `C` で開く Claude Code のセッションの選択画面. どのタブの PR でも開けるので, 紐づけに使う値を写して持つ
 #[derive(Debug, Default)]
 pub struct ClaudeMenu {
-    pub number: u64,
+    pub pr: PrRef,
     pub title: String,
-    pub url: String,
-    pub head: String,
-    /// 紐づくセッションの中の位置
+    /// 紐づくセッションの中の位置. 並びが変わってもセッションを選んだままにするよう `keep_cursor` で直す
     pub list: ListState,
     /// 選択画面の下に出すエラー
     pub error: Option<String>,
     /// `x` を 1 回押したセッション. もう一度 `x` で外す
     pub confirm_unlink: Option<String>,
-    /// `n` で新しいセッションの worktree を用意している
-    pub preparing: bool,
 }
 
 impl ClaudeMenu {
     pub fn new(pr: &Pr) -> Self {
         Self {
-            number: pr.number,
+            pr: PrRef::from(pr),
             title: pr.title.clone(),
-            url: pr.url.clone(),
-            head: pr.head_ref_name.clone(),
             list: ListState::default().with_selected(Some(0)),
             error: None,
             confirm_unlink: None,
-            preparing: false,
         }
     }
 }
@@ -262,9 +255,7 @@ impl ClaudeMenu {
 /// `C` の選択画面の `a` で開く, PR に紐づけるセッションの選択画面. 開いた `ClaudeMenu` の上に積む
 #[derive(Debug, Default)]
 pub struct ClaudePicker {
-    pub number: u64,
-    pub url: String,
-    pub head: String,
+    pub pr: PrRef,
     /// 紐づけるセッション ID. Tab で切り替える
     pub chosen: Vec<String>,
     /// 絞り込みの入力
@@ -275,9 +266,7 @@ pub struct ClaudePicker {
 impl ClaudePicker {
     pub fn new(menu: &ClaudeMenu) -> Self {
         Self {
-            number: menu.number,
-            url: menu.url.clone(),
-            head: menu.head.clone(),
+            pr: menu.pr.clone(),
             list: ListState::default().with_selected(Some(0)),
             ..Default::default()
         }
@@ -292,13 +281,19 @@ pub struct ClaudeState {
     /// 起動中のセッション
     pub live: Vec<LiveSession>,
     pub scanning: bool,
+    /// 読んでいる最中に読み直しを求められた. 終わったらもう一度読む
+    pub rescan: bool,
+    /// 一覧に無いので読み直しを出した起動中のセッション. jsonl の無いセッションで読み直しを繰り返さないため
+    pub scanned_for: HashSet<String>,
     pub live_loading: bool,
     /// 最後に起動中のセッションを読みに出した時刻
     pub last_live: Option<Instant>,
-    /// prtui で付けた紐づけと除外. 起動時に読み, 変えるたびに書く
+    /// prtui で付けた紐づけと除外. 起動時に読み, 変えるたびにファイルを読み直して差分を当てる
     pub links: Links,
-    /// 紐づけのファイルが読めなかった理由. 読めなかったファイルを空で上書きしないよう, その間は書かない
+    /// 紐づけのファイルが読めなかった理由. 読めなかったファイルを上書きしないよう, その間は変えない
     pub links_error: Option<String>,
+    /// `n` で新しいセッションの場所を用意している PR. 選択画面を開き直しても 2 つ目を出さない
+    pub preparing: HashSet<u64>,
 }
 
 /// 一覧の上に重ねて開く画面. `AppState::screens` に開いた順に積む.
@@ -676,26 +671,19 @@ impl AppState {
 
     /// PR に紐づく Claude Code のセッション
     pub fn claude_for(&self, pr: &Pr) -> Vec<Linked<'_>> {
-        sessions_for(
-            &pr.url,
-            &pr.head_ref_name,
-            &self.claude.sessions,
-            &self.claude.live,
-            &self.claude.links,
-        )
+        self.claude_linked(&PrRef::from(pr))
     }
 
     /// 選択画面に並べるセッション. 開いていなければ空
     pub fn claude_choices(&self) -> Vec<Linked<'_>> {
         self.claude_menu()
-            .map(|m| self.claude_linked(&m.url, &m.head))
+            .map(|m| self.claude_linked(&m.pr))
             .unwrap_or_default()
     }
 
-    fn claude_linked(&self, url: &str, head: &str) -> Vec<Linked<'_>> {
+    fn claude_linked(&self, pr: &PrRef) -> Vec<Linked<'_>> {
         sessions_for(
-            url,
-            head,
+            pr,
             &self.claude.sessions,
             &self.claude.live,
             &self.claude.links,
@@ -705,13 +693,7 @@ impl AppState {
     /// 紐づけるセッションの選択画面に並べるセッション. 開いていなければ空
     pub fn claude_attach_choices(&self) -> Vec<&ClaudeSession> {
         self.claude_picker()
-            .map(|p| {
-                attach_choices(
-                    &self.claude_linked(&p.url, &p.head),
-                    &self.claude.sessions,
-                    &p.query,
-                )
-            })
+            .map(|p| attach_choices(&self.claude_linked(&p.pr), &self.claude.sessions, &p.query))
             .unwrap_or_default()
     }
 

@@ -51,13 +51,14 @@ pub trait Github: Send + Sync + 'static {
     fn edit_labels(&self, number: u64, add: &[String], remove: &[String]) -> Result<String>;
     /// Linear の bot のコメントに見つからなければ None
     fn linear_review_url(&self, number: u64) -> Result<Option<String>>;
-    /// Claude Code のセッションを動かす PR の worktree. 無ければ作って PR を checkout する
-    fn pr_worktree(&self, number: u64) -> Result<PathBuf>;
 }
 
 /// メイン checkout のブランチと git config
 pub trait Git: Send + Sync + 'static {
     fn read_local_state(&self) -> Result<LocalState>;
+    /// Claude Code のセッションを動かす PR の worktree. 無ければ作って PR を checkout する.
+    /// あって head 以外を checkout していればエラー
+    fn pr_worktree(&self, number: u64, head: &str) -> Result<PathBuf>;
 }
 
 /// Devin API. session 一覧を絞る repo は実装が持つ
@@ -294,12 +295,6 @@ pub(crate) mod fake {
             cloned(&self.linear)
         }
 
-        /// `/tmp/.claude/worktrees/pr-<n>` を返す
-        fn pr_worktree(&self, number: u64) -> Result<std::path::PathBuf> {
-            self.record(format!("pr_worktree {number}"));
-            Ok(format!("/tmp/.claude/worktrees/pr-{number}").into())
-        }
-
         fn fetch_labels(&self) -> Result<Vec<Label>> {
             self.record("fetch_labels".into());
             cloned(&self.labels)
@@ -318,11 +313,29 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub struct FakeGit {
         pub local: Mutex<LocalState>,
+        /// 呼ばれた `pr_worktree <n> <head>`
+        pub worktrees: Mutex<Vec<String>>,
+        /// Some なら pr_worktree はこの dir を返す
+        pub worktree_dir: Mutex<Option<std::path::PathBuf>>,
     }
 
     impl Git for FakeGit {
         fn read_local_state(&self) -> Result<LocalState> {
             Ok(self.local.lock().unwrap().clone())
+        }
+
+        /// `worktree_dir` か `/tmp/.claude/worktrees/pr-<n>` を返す
+        fn pr_worktree(&self, number: u64, head: &str) -> Result<std::path::PathBuf> {
+            self.worktrees
+                .lock()
+                .unwrap()
+                .push(format!("pr_worktree {number} {head}"));
+            Ok(self
+                .worktree_dir
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| format!("/tmp/.claude/worktrees/pr-{number}").into()))
         }
     }
 

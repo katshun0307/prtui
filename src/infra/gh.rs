@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -115,30 +115,6 @@ pub fn linear_review_url(dir: &Path, repo: &str, number: u64) -> Result<Option<S
 /// force ならローカルの同名ブランチを PR の最新に reset する. ローカルだけのコミットは消える
 pub fn checkout(dir: &Path, number: u64, force: bool) -> Result<String> {
     gh(dir, &checkout_args(number, force))
-}
-
-/// Claude Code のセッションを動かす PR #number の worktree. 無ければ `.claude/worktrees/pr-<n>` に作る.
-/// HEAD から detach して作ってから中で `gh pr checkout` する. fork の PR と未取得のブランチも gh が取るため.
-/// checkout に失敗したら作りかけの worktree を消す. 既にあればそのまま使う
-pub fn pr_worktree(dir: &Path, number: u64) -> Result<PathBuf> {
-    let path = worktree_path(dir, number);
-    if path.exists() {
-        return Ok(path);
-    }
-    let p = path.display().to_string();
-    run(dir, "git", &["worktree", "add", "--detach", &p])
-        .with_context(|| format!("{p} を作れない"))?;
-    if let Err(e) = gh(&path, &checkout_args(number, false)) {
-        let _ = run(dir, "git", &["worktree", "remove", "--force", &p]);
-        return Err(e.context(format!("{p} で #{number} をチェックアウトできない")));
-    }
-    Ok(path)
-}
-
-fn worktree_path(dir: &Path, number: u64) -> PathBuf {
-    dir.join(".claude")
-        .join("worktrees")
-        .join(format!("pr-{number}"))
 }
 
 /// PR の状態を変える
@@ -533,14 +509,6 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    #[test]
-    fn worktree_path_per_pr() {
-        assert_eq!(
-            worktree_path(Path::new("/src/r"), 8587),
-            PathBuf::from("/src/r/.claude/worktrees/pr-8587")
-        );
-    }
 
     /// `key=` で始まる引数の値. 無ければ落とす
     fn field<'a>(args: &'a [String], key: &str) -> &'a str {

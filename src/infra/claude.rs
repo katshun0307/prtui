@@ -12,7 +12,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::claude::{ClaudeSession, Links, LiveSession, encode_project_dir};
+use crate::domain::claude::{
+    ClaudeSession, Links, LiveSession, encode_project_dir, pick_resume_dir,
+};
 use crate::infra::cache;
 
 /// `$CLAUDE_CONFIG_DIR`. 無ければ `~/.claude`
@@ -24,12 +26,42 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 /// jsonl 1 つ分の index. mtime と size が同じなら読み直さない.
-/// repo の外のセッションや cwd の無い jsonl も None で持ち, 毎回読み直さないようにする
+/// cwd の無い jsonl も None で持ち, 毎回読み直さないようにする.
+/// repo で絞る前の値を持つ. 同じ repo を別の場所に clone していても index を共有できるようにするため
 #[derive(Serialize, Deserialize)]
 struct Indexed {
     mtime_ns: u128,
     size: u64,
-    session: Option<ClaudeSession>,
+    session: Option<RawSession>,
+}
+
+/// jsonl から抜き出した値. 再開する dir はメイン checkout が決まってから `to_session` で選ぶ
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawSession {
+    id: String,
+    /// jsonl が入っている `~/.claude/projects` の下の dir の名前
+    project: String,
+    /// 現れた順の cwd. 重複は除く
+    cwds: Vec<PathBuf>,
+    title: Option<String>,
+    last_prompt: Option<String>,
+    branches: BTreeSet<String>,
+    pr_urls: BTreeSet<String>,
+    updated_at: DateTime<Utc>,
+}
+
+/// 再開する dir がメイン checkout (`main`) の下にあるセッションだけを返す
+fn to_session(raw: &RawSession, main: &Path) -> Option<ClaudeSession> {
+    let cwd = pick_resume_dir(&raw.cwds, &raw.project, main).filter(|c| c.starts_with(main))?;
+    Some(ClaudeSession {
+        id: raw.id.clone(),
+        cwd,
+        title: raw.title.clone(),
+        last_prompt: raw.last_prompt.clone(),
+        branches: raw.branches.clone(),
+        pr_urls: raw.pr_urls.clone(),
+        updated_at: raw.updated_at,
+    })
 }
 
 /// repo (メイン checkout が `dir`) のセッション. worktree で始めたセッションも含む.
@@ -38,21 +70,29 @@ pub fn scan(dir: &Path, repo: &str) -> Result<Vec<ClaudeSession>> {
     let Some(projects) = config_dir().map(|d| d.join("projects")) else {
         return Ok(vec![]);
     };
-    let entries = match fs::read_dir(&projects) {
+    scan_in(
+        &projects,
+        cache::file(repo, "claude-index.json").as_deref(),
+        dir,
+    )
+}
+
+fn scan_in(projects: &Path, index_path: Option<&Path>, dir: &Path) -> Result<Vec<ClaudeSession>> {
+    let entries = match fs::read_dir(projects) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e).with_context(|| projects.display().to_string()),
     };
-    let index_path = cache::file(repo, "claude-index.json");
     let mut old: HashMap<String, Indexed> = index_path
-        .as_ref()
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let mut index = HashMap::new();
+    let mut changed = false;
     let prefix = encode_project_dir(dir);
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+        let project = entry.file_name().to_string_lossy().into_owned();
+        if !project.starts_with(&prefix) {
             continue;
         }
         let Ok(files) = fs::read_dir(entry.path()) else {
@@ -73,21 +113,42 @@ pub fn scan(dir: &Path, repo: &str) -> Result<Vec<ClaudeSession>> {
             let key = path.display().to_string();
             let entry = match old.remove(&key) {
                 Some(i) if i.mtime_ns == mtime_ns && i.size == meta.len() => i,
-                _ => Indexed {
-                    mtime_ns,
-                    size: meta.len(),
-                    session: read_session(&path, mtime.map_or_else(Utc::now, DateTime::from))
-                        .filter(|s| s.cwd.starts_with(dir)),
-                },
+                _ => {
+                    changed = true;
+                    Indexed {
+                        mtime_ns,
+                        size: meta.len(),
+                        session: read_session(
+                            &path,
+                            &project,
+                            mtime.map_or_else(Utc::now, DateTime::from),
+                        ),
+                    }
+                }
             };
             index.insert(key, entry);
         }
     }
-    if let Some(p) = &index_path {
-        // index は捨てても作り直せるので, 書けなくても一覧は返す
-        let _ = write_atomic(p, &serde_json::to_vec(&index)?);
+    // 走査した範囲で消えた jsonl は index からも消す. 範囲の外 (同じ repo の別の場所の clone) の項目は残す
+    for (key, i) in old {
+        let project = Path::new(&key)
+            .parent()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned());
+        if project.is_some_and(|p| p.starts_with(&prefix)) {
+            changed = true;
+        } else {
+            index.insert(key, i);
+        }
     }
-    Ok(index.into_values().filter_map(|i| i.session).collect())
+    if changed && let Some(p) = index_path {
+        // index は捨てても作り直せるので, 書けなくても一覧は返す
+        let _ = cache::write_atomic(p, &serde_json::to_vec(&index)?);
+    }
+    Ok(index
+        .values()
+        .filter_map(|i| to_session(i.session.as_ref()?, dir))
+        .collect())
 }
 
 /// 新しいセッションの ID. Claude Code の `--session-id` は UUID を求めるので, 乱数で version 4 の UUID を作る
@@ -114,14 +175,7 @@ fn format_uuid(mut b: [u8; 16]) -> String {
 /// `$XDG_STATE_HOME/prtui/<owner>__<name>.claude.json`. XDG_STATE_HOME が無ければ `~/.local/state`.
 /// 手で付けた紐づけは作り直せないので, 読めなければ捨てるキャッシュとは別の場所に置く
 fn links_path(repo: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(
-        base.join("prtui")
-            .join(format!("{}.claude.json", repo.replace('/', "__"))),
-    )
+    cache::repo_file("XDG_STATE_HOME", ".local/state", repo, "claude.json")
 }
 
 /// 無ければ空. 壊れていればエラーにし, 呼び出し側が上書きしないようにする
@@ -136,25 +190,15 @@ pub fn load_links(repo: &str) -> Result<Links> {
 
 pub fn save_links(repo: &str, links: &Links) -> Result<()> {
     let p = links_path(repo).context("紐づけの置き場所が決まらない (HOME が未設定)")?;
-    write_atomic(&p, &serde_json::to_vec_pretty(links)?)
+    cache::write_atomic(&p, &serde_json::to_vec_pretty(links)?)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-fn read_session(path: &Path, updated_at: DateTime<Utc>) -> Option<ClaudeSession> {
+fn read_session(path: &Path, project: &str, updated_at: DateTime<Utc>) -> Option<RawSession> {
     let id = path.file_stem()?.to_string_lossy().into_owned();
     let lines = BufReader::new(File::open(path).ok()?)
         .lines()
         .map_while(Result::ok);
-    parse_session(id, lines, updated_at)
+    parse_session(id, project, lines, updated_at)
 }
 
 #[derive(Deserialize)]
@@ -175,13 +219,15 @@ struct WorktreeSession {
 
 /// jsonl の行から 1 つのセッションを作る. cwd が 1 つも無ければ (会話の無い jsonl) None.
 /// 行の多くは大きな会話の行なので, 小さなメタデータの行だけを serde で読み,
-/// 会話の行からは `cwd` と `gitBranch` の値だけを文字列として切り出す
-pub fn parse_session(
+/// 会話の行からは `cwd` と `gitBranch` の値だけを文字列として切り出す.
+/// 入れ子の値にも `cwd` を持つ行 (Claude Code が分類器に渡す git の状態など) は JSON として読み, 最上位の値を使う
+fn parse_session(
     id: String,
+    project: &str,
     lines: impl IntoIterator<Item = impl AsRef<str>>,
     updated_at: DateTime<Utc>,
-) -> Option<ClaudeSession> {
-    let mut cwd = None;
+) -> Option<RawSession> {
+    let mut cwds: Vec<PathBuf> = vec![];
     let mut custom_title = None;
     let mut ai_title = None;
     let mut last_prompt = None;
@@ -214,25 +260,45 @@ pub fn parse_session(
             branches.extend(m.worktree_session.and_then(|w| w.worktree_branch));
             continue;
         }
-        if cwd.is_none() {
-            cwd = field_str(line, "cwd");
+        let (cwd, branch) = if line.matches("\"cwd\":\"").count() > 1 {
+            top_level(line)
+        } else {
+            (field_str(line, "cwd"), field_str(line, "gitBranch"))
+        };
+        if let Some(c) = cwd.map(PathBuf::from)
+            && !cwds.contains(&c)
+        {
+            cwds.push(c);
         }
-        if let Some(b) = field_str(line, "gitBranch")
+        if let Some(b) = branch
             && b != "HEAD"
             && !b.is_empty()
         {
             branches.insert(b);
         }
     }
-    Some(ClaudeSession {
+    if cwds.is_empty() {
+        return None;
+    }
+    Some(RawSession {
         id,
-        cwd: PathBuf::from(cwd?),
+        project: project.into(),
+        cwds,
         title: custom_title.or(ai_title),
         last_prompt,
         branches,
         pr_urls,
         updated_at,
     })
+}
+
+/// 最上位の `cwd` と `gitBranch`
+fn top_level(line: &str) -> (Option<String>, Option<String>) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        return (None, None);
+    };
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
+    (get("cwd"), get("gitBranch"))
 }
 
 /// JSON の行から `"key":"…"` の値を取り出す. 文字列の中の `"` は `\"` になるので,
@@ -349,15 +415,24 @@ mod tests {
             r#"{"type":"last-prompt","lastPrompt":"新しい入力","sessionId":"s"}"#,
             r#"{"type":"worktree-state","worktreeSession":{"worktreePath":"/repo/.claude/worktrees/x","worktreeBranch":"worktree-x"},"sessionId":"s"}"#,
             r#"{"type":"worktree-state","worktreeSession":null,"sessionId":"s"}"#,
+            // 入れ子の cwd が最上位の cwd より前にある行
+            r#"{"type":"user","ctx":{"git_state":{"cwd":"/nested"}},"cwd":"/repo/.claude/worktrees/y","gitBranch":"feat-c","sessionId":"s"}"#,
             "壊れた行",
         ];
-        let s = parse_session("s".into(), lines, at()).unwrap();
-        assert_eq!(s.cwd, PathBuf::from("/repo"));
+        let s = parse_session("s".into(), "-repo", lines, at()).unwrap();
+        assert_eq!(
+            s.cwds,
+            [
+                PathBuf::from("/repo"),
+                PathBuf::from("/repo/.claude/worktrees/x"),
+                PathBuf::from("/repo/.claude/worktrees/y")
+            ]
+        );
         assert_eq!(s.title.as_deref(), Some("自動の名前"));
         assert_eq!(s.last_prompt.as_deref(), Some("新しい入力"));
         assert_eq!(
             s.branches.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["feat-a", "feat-b", "worktree-x"]
+            ["feat-a", "feat-b", "feat-c", "worktree-x"]
         );
         assert_eq!(
             s.pr_urls.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -373,14 +448,76 @@ mod tests {
             r#"{"type":"custom-title","customTitle":"手で付けた名前","sessionId":"s"}"#,
             r#"{"type":"ai-title","aiTitle":"後から付いた名前","sessionId":"s"}"#,
         ];
-        let s = parse_session("s".into(), lines, at()).unwrap();
+        let s = parse_session("s".into(), "-repo", lines, at()).unwrap();
         assert_eq!(s.title.as_deref(), Some("手で付けた名前"));
     }
 
     #[test]
     fn no_cwd_is_none() {
         let lines = [r#"{"type":"ai-title","aiTitle":"x","sessionId":"s"}"#];
-        assert_eq!(parse_session("s".into(), lines, at()), None);
+        assert_eq!(parse_session("s".into(), "-repo", lines, at()), None);
+    }
+
+    /// repo の dir で前方一致する project の jsonl を読み, 再開する dir が repo の下のものだけを返す.
+    /// 2 回目は変わっていない jsonl を読まず index を使う
+    #[test]
+    fn scan_in_uses_index_and_filters_by_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let index = tmp.path().join("index.json");
+        let write = |project: &str, id: &str, cwd: &str| {
+            let d = projects.join(project);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(
+                d.join(format!("{id}.jsonl")),
+                format!(r#"{{"type":"user","cwd":"{cwd}","gitBranch":"b","sessionId":"{id}"}}"#),
+            )
+            .unwrap();
+        };
+        write("-w-r", "main", "/w/r");
+        write("-w-r--claude-worktrees-x", "wt", "/w/r/.claude/worktrees/x");
+        // 前方一致するが別の repo
+        write("-w-r-2", "other", "/w/r-2");
+        write("-elsewhere", "far", "/elsewhere");
+
+        let ids = |dir: &str| -> Vec<(String, PathBuf)> {
+            let mut v: Vec<(String, PathBuf)> = scan_in(&projects, Some(&index), Path::new(dir))
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.id, s.cwd))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(
+            ids("/w/r"),
+            [
+                ("main".to_string(), PathBuf::from("/w/r")),
+                ("wt".to_string(), PathBuf::from("/w/r/.claude/worktrees/x"))
+            ]
+        );
+        assert!(index.exists());
+        // 同じ index で別の場所の clone を開いても, 絞る前の値から選び直す
+        assert_eq!(
+            ids("/w/r-2"),
+            [("other".to_string(), PathBuf::from("/w/r-2"))]
+        );
+
+        // index に入っている jsonl は読み直さない. 中身を壊しても前の値を返す
+        let modified = fs::metadata(&index).unwrap().modified().unwrap();
+        let path = projects.join("-w-r").join("main.jsonl");
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let len = fs::metadata(&path).unwrap().len() as usize;
+        fs::write(&path, "x".repeat(len)).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(ids("/w/r").len(), 2);
+        // 何も変わっていなければ index を書かない
+        assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), modified);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use anyhow::Result;
 
 use std::path::PathBuf;
 
-use crate::domain::claude::{ClaudeSession, LiveSession};
+use crate::domain::claude::{ClaudeSession, LinkOp, LiveSession, PrRef};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -107,10 +107,8 @@ pub enum Action {
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Quit,
-    /// メイン checkout で外部コマンドを実行する
-    Suspend(Vec<String>),
-    /// dir で外部コマンドを実行する
-    SuspendIn {
+    /// TUI を一時停止して外部コマンドを dir で実行する
+    Suspend {
         cmd: Vec<String>,
         dir: PathBuf,
     },
@@ -208,14 +206,12 @@ pub enum Effect {
     ScanClaude,
     /// 起動中の Claude Code のセッションをスレッドで読む
     FetchClaudeLive,
-    /// PR とセッションの紐づけを書く
-    SaveClaudeLinks,
-    /// PR #number の新しいセッションの dir と ID をスレッドで用意する.
-    /// in_main ならメイン checkout, そうでなければ PR の worktree (無ければ作る)
-    PrepareClaude {
-        number: u64,
-        in_main: bool,
-    },
+    /// PR とセッションの紐づけを変える. ファイルを読み直してから当てて書く
+    ChangeClaudeLinks(Vec<LinkOp>),
+    /// PR の新しいセッションの dir と ID をスレッドで用意する. PR の head をメイン checkout で
+    /// checkout 中ならメイン checkout, そうでなければ PR の worktree (無ければ作る).
+    /// checkout 中のブランチはその場で読む. 一覧の取得のときに読んだ値は古いことがあるため
+    PrepareClaude(PrRef),
 }
 
 /// watch を止める条件. 取り直した PR (open でなくなっていれば None) で判定する

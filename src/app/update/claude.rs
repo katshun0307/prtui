@@ -1,15 +1,15 @@
-//! `C` で開く Claude Code のセッションの選択画面
+//! `C` で開く Claude Code のセッションの選択画面と, その上で `a` で開く紐づけるセッションの選択画面
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-use crate::app::event::Effect;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use chrono::Utc;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::picker::{self, advance};
+use super::picker::{self, advance, move_cursor};
+use crate::app::event::Effect;
 use crate::app::state::{AppState, ClaudeMenu, ClaudePicker, Screen};
-use crate::domain::claude::ClaudeSession;
+use crate::domain::claude::{ClaudeSession, LinkOp};
 
 /// 選択中の PR のセッションの選択画面を開く. どのタブでも開ける.
 /// 開くたびにセッションを読み直す. 外で始めたセッションも出すため
@@ -19,58 +19,77 @@ pub fn open_claude(state: &mut AppState) -> Vec<Effect> {
     };
     state.push(menu);
     let mut effects = scan(state);
-    effects.extend(fetch_live(state, None));
+    effects.extend(fetch_live(state));
     effects
 }
 
-/// 読んでいる最中なら何もしない
+/// 読んでいる最中なら, 終わってからもう一度読む. 途中で jsonl が変わっているかもしれないため
 pub fn scan(state: &mut AppState) -> Vec<Effect> {
     if state.claude.scanning {
+        state.claude.rescan = true;
         return vec![];
     }
     state.claude.scanning = true;
     vec![Effect::ScanClaude]
 }
 
-/// 起動中のセッションを読み直す. now があれば読みに出した時刻を記録する
-pub fn fetch_live(state: &mut AppState, now: Option<std::time::Instant>) -> Vec<Effect> {
+/// 起動中のセッションを読み直す. 読んでいる最中なら何もしない
+pub fn fetch_live(state: &mut AppState) -> Vec<Effect> {
     if state.claude.live_loading {
         return vec![];
     }
     state.claude.live_loading = true;
-    if now.is_some() {
-        state.claude.last_live = now;
-    }
     vec![Effect::FetchClaudeLive]
 }
 
-/// 外部コマンドから戻った後. 選択画面から再開したセッションの記録と状態が変わっているので読み直す
-pub fn resumed(state: &mut AppState) -> Vec<Effect> {
-    if !matches!(state.top(), Some(Screen::Claude(_))) {
-        return vec![];
+/// `CLAUDE_POLL` ごとに起動中のセッションを読み直す
+pub fn poll_live(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    let effects = fetch_live(state);
+    if !effects.is_empty() {
+        state.claude.last_live = Some(now);
     }
+    effects
+}
+
+/// 外部コマンドから戻った後か, 外部コマンドを始められなかったとき. error は始められなかった理由か,
+/// 終了状態を取れなかった理由. 選択画面から始めていれば, 選択画面にエラーを出し,
+/// セッションの記録と状態が変わっているので読み直す. そうでなければフッターにエラーを出す
+pub fn after_suspend(state: &mut AppState, error: Option<String>) -> Vec<Effect> {
+    let Some(Screen::Claude(menu)) = state.screens.last_mut() else {
+        if let Some(e) = error {
+            state.error(e);
+        }
+        return vec![];
+    };
+    menu.error = error;
     let mut effects = scan(state);
-    effects.extend(fetch_live(state, None));
+    effects.extend(fetch_live(state));
     effects
 }
 
 pub fn claude_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
     let len = state.claude_choices().len();
+    let preparing = state.claude.preparing.clone();
     let Some(menu) = state.claude_menu_mut() else {
         return vec![];
     };
-    menu.error = None;
     // `x` の確認は次のキーで消す. 2 回目の `x` なら外す
     let confirm = menu.confirm_unlink.take();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if let KeyCode::Esc | KeyCode::Char('q') = key.code {
+        state.pop_claude_menu();
+        return vec![];
+    }
+    // 場所の用意が終わると Claude Code を起動するので, その間は他の操作を受けない
+    if preparing.contains(&menu.pr.number) {
+        return vec![];
+    }
+    menu.error = None;
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            state.pop_claude_menu();
-        }
-        KeyCode::Char('j') | KeyCode::Down => move_by(menu, len, 1),
-        KeyCode::Char('n') if ctrl => move_by(menu, len, 1),
-        KeyCode::Char('k') | KeyCode::Up => move_by(menu, len, -1),
-        KeyCode::Char('p') if ctrl => move_by(menu, len, -1),
+        KeyCode::Char('j') | KeyCode::Down => move_cursor(&mut menu.list, len, 1),
+        KeyCode::Char('n') if ctrl => move_cursor(&mut menu.list, len, 1),
+        KeyCode::Char('k') | KeyCode::Up => move_cursor(&mut menu.list, len, -1),
+        KeyCode::Char('p') if ctrl => move_cursor(&mut menu.list, len, -1),
         KeyCode::Enter => return resume(state),
         KeyCode::Char('y') => {
             if let Some(s) = chosen(state) {
@@ -84,49 +103,47 @@ pub fn claude_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             }
         }
         KeyCode::Char('x') => return unlink(state, confirm),
-        KeyCode::Char('n') if !ctrl => return prepare(state),
+        KeyCode::Char('n') => return prepare(state),
         _ => {}
     }
     vec![]
 }
 
-/// 新しいセッションを始める. PR の head をメイン checkout で checkout 中ならメイン checkout で,
-/// そうでなければ PR の worktree で始める. 複数の PR のセッションを並べて動かしても作業ツリーを取り合わないため.
-/// worktree の用意はスレッドで行い, 結果の `Event::ClaudePrepared` で紐づけてから Claude Code を起動する
+/// 新しいセッションを始める. 場所 (メイン checkout か PR の worktree) の用意はスレッドで行い,
+/// 結果の `Event::ClaudePrepared` で紐づけてから Claude Code を起動する
 fn prepare(state: &mut AppState) -> Vec<Effect> {
     if !links_writable(state) {
         return vec![];
     }
-    let current = state.local.current_branch.clone();
-    let Some(menu) = state.claude_menu_mut() else {
+    let Some(pr) = state.claude_menu().map(|m| m.pr.clone()) else {
         return vec![];
     };
-    if menu.preparing {
-        return vec![];
-    }
-    menu.preparing = true;
-    vec![Effect::PrepareClaude {
-        number: menu.number,
-        in_main: menu.head == current,
-    }]
+    state.claude.preparing.insert(pr.number);
+    vec![Effect::PrepareClaude(pr)]
 }
 
-/// 新しいセッションの dir と ID が用意できた. 選択画面を閉じていれば起動しない (他の操作に移ったため)
+/// 新しいセッションの dir と ID が用意できた. その PR の選択画面が一番上に無ければ起動しない
+/// (閉じたか, 他の画面を開いて別の操作に移ったため)
 pub fn prepared(
     state: &mut AppState,
     number: u64,
     res: anyhow::Result<(PathBuf, String)>,
 ) -> Vec<Effect> {
-    let Some(menu) = state.claude_menu_mut().filter(|m| m.number == number) else {
-        if let Ok((dir, _)) = res {
-            state.info(format!(
+    state.claude.preparing.remove(&number);
+    let Some(Screen::Claude(menu)) = state
+        .screens
+        .last_mut()
+        .filter(|s| matches!(s, Screen::Claude(m) if m.pr.number == number))
+    else {
+        match res {
+            Ok((dir, _)) => state.info(format!(
                 "#{number} のセッションの場所を用意した: {}",
                 dir.display()
-            ));
+            )),
+            Err(e) => state.error(format!("#{number} のセッションの場所を用意できない: {e:#}")),
         }
         return vec![];
     };
-    menu.preparing = false;
     let (dir, id) = match res {
         Ok(v) => v,
         Err(e) => {
@@ -135,11 +152,15 @@ pub fn prepared(
         }
     };
     let name = format!("#{number} {}", menu.title).trim_end().to_string();
-    let url = menu.url.clone();
-    state.claude.links.link(&url, &id, Utc::now());
+    let op = LinkOp::Link {
+        pr: menu.pr.url.clone(),
+        session: id.clone(),
+        at: Utc::now(),
+    };
+    state.claude.links.apply(&op);
     vec![
-        Effect::SaveClaudeLinks,
-        Effect::SuspendIn {
+        Effect::ChangeClaudeLinks(vec![op]),
+        Effect::Suspend {
             cmd: vec![
                 "claude".into(),
                 "--session-id".into(),
@@ -152,7 +173,7 @@ pub fn prepared(
     ]
 }
 
-/// 紐づけのファイルが読めなかったときは, 空で上書きしないよう変更を止めてエラーを出す
+/// 紐づけのファイルが読めなかったときは, 上書きしないよう変更を止めてエラーを出す
 fn links_writable(state: &mut AppState) -> bool {
     let Some(e) = state.claude.links_error.clone() else {
         return true;
@@ -161,6 +182,16 @@ fn links_writable(state: &mut AppState) -> bool {
         m.error = Some(e);
     }
     false
+}
+
+/// 紐づけを変える. 手元に当ててから, ファイルを読み直して当てる Effect を返す
+fn change_links(state: &mut AppState, ops: Vec<LinkOp>) -> Vec<Effect> {
+    keep_cursor(state, |s| {
+        for op in &ops {
+            s.claude.links.apply(op);
+        }
+    });
+    vec![Effect::ChangeClaudeLinks(ops)]
 }
 
 /// 1 回目はカーソルのセッションを覚えて確認を出し, 同じセッションで 2 回目なら外す.
@@ -179,10 +210,11 @@ fn unlink(state: &mut AppState, confirm: Option<String>) -> Vec<Effect> {
         menu.confirm_unlink = Some(id);
         return vec![];
     }
-    let url = menu.url.clone();
-    state.claude.links.unlink(&url, &id);
-    clamp(state);
-    vec![Effect::SaveClaudeLinks]
+    let op = LinkOp::Unlink {
+        pr: menu.pr.url.clone(),
+        session: id,
+    };
+    change_links(state, vec![op])
 }
 
 /// 紐づけるセッションの選択画面のキー. 文字は絞り込みに使う
@@ -223,7 +255,7 @@ fn attach(state: &mut AppState, choices: &[String]) -> Vec<Effect> {
     let Some(picker) = state.pop_claude_picker() else {
         return vec![];
     };
-    let ids = if picker.chosen.is_empty() {
+    let ids: Vec<String> = if picker.chosen.is_empty() {
         picker
             .list
             .selected()
@@ -237,22 +269,16 @@ fn attach(state: &mut AppState, choices: &[String]) -> Vec<Effect> {
     if ids.is_empty() {
         return vec![];
     }
-    let now = Utc::now();
-    for id in &ids {
-        state.claude.links.link(&picker.url, id, now);
-    }
-    clamp(state);
-    vec![Effect::SaveClaudeLinks]
-}
-
-/// 端を越えたら反対の端に回る
-fn move_by(menu: &mut ClaudeMenu, len: usize, delta: isize) {
-    if len == 0 {
-        return;
-    }
-    let cur = menu.list.selected().unwrap_or(0) as isize;
-    menu.list
-        .select(Some((cur + delta).rem_euclid(len as isize) as usize));
+    let at = Utc::now();
+    let ops = ids
+        .into_iter()
+        .map(|session| LinkOp::Link {
+            pr: picker.pr.url.clone(),
+            session,
+            at,
+        })
+        .collect();
+    change_links(state, ops)
 }
 
 fn chosen(state: &AppState) -> Option<&ClaudeSession> {
@@ -260,7 +286,7 @@ fn chosen(state: &AppState) -> Option<&ClaudeSession> {
     state.claude_choices().get(i).map(|l| l.session)
 }
 
-/// 選んだセッションを, セッションを始めた dir で再開する. jsonl はその dir に対応する場所にあるため.
+/// 選んだセッションを, jsonl の場所に対応する dir で再開する.
 /// 起動中のセッションは再開しない. 2 つのプロセスが同じ jsonl に書くのを避けるため
 fn resume(state: &mut AppState) -> Vec<Effect> {
     let Some(i) = state.claude_menu().and_then(|m| m.list.selected()) else {
@@ -283,18 +309,41 @@ fn resume(state: &mut AppState) -> Vec<Effect> {
         }
         return vec![];
     }
-    vec![Effect::SuspendIn { cmd, dir }]
+    vec![Effect::Suspend { cmd, dir }]
 }
 
-/// 2 つの選択画面のカーソルを, 読み直しや紐づけの変更で減ったセッションの数に合わせる
-pub fn clamp(state: &mut AppState) {
-    let len = state.claude_choices().len();
+/// セッション一覧や紐づけを f で変えても, 2 つの選択画面で同じセッションを選んだままにする.
+/// 起動中の状態が変わると並びが変わるので, 位置のままだと別のセッションに `Enter` や `x` が当たるため.
+/// 選んでいたセッションが消えたら, 位置を数に収める
+pub fn keep_cursor(state: &mut AppState, f: impl FnOnce(&mut AppState)) {
+    let menu_id = chosen(state).map(|s| s.id.clone());
+    let picker_id = state.claude_picker().and_then(|p| {
+        let i = p.list.selected()?;
+        state.claude_attach_choices().get(i).map(|s| s.id.clone())
+    });
+    f(state);
+    let ids: Vec<String> = state
+        .claude_choices()
+        .iter()
+        .map(|l| l.session.id.clone())
+        .collect();
     if let Some(m) = state.claude_menu_mut() {
-        picker::clamp(&mut m.list, len);
+        restore(&mut m.list, &ids, menu_id);
     }
-    let len = state.claude_attach_choices().len();
+    let ids: Vec<String> = state
+        .claude_attach_choices()
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
     if let Some(p) = state.claude_picker_mut() {
-        picker::clamp(&mut p.list, len);
+        restore(&mut p.list, &ids, picker_id);
+    }
+}
+
+fn restore(list: &mut ratatui::widgets::ListState, ids: &[String], id: Option<String>) {
+    match id.and_then(|id| ids.iter().position(|x| *x == id)) {
+        Some(i) => list.select(Some(i)),
+        None => picker::clamp(list, ids.len()),
     }
 }
 
@@ -309,7 +358,9 @@ mod tests {
     use super::*;
     use crate::app::event::Event;
     use crate::app::update::{handle_event, handle_key};
-    use crate::domain::claude::LiveSession;
+    use crate::domain::claude::{LinkSource, LiveSession, PrRef};
+
+    const URL: &str = "https://github.com/o/r/pull/1";
 
     fn session(id: &str, minute: u32, branch: &str, cwd: &str) -> ClaudeSession {
         let mut s = ClaudeSession::fixture(id, minute);
@@ -318,8 +369,25 @@ mod tests {
         s
     }
 
+    fn live(id: &str, status: &str, cwd: &str) -> LiveSession {
+        LiveSession {
+            pid: 42,
+            session_id: id.into(),
+            cwd: cwd.into(),
+            status: status.into(),
+        }
+    }
+
+    fn press(s: &mut AppState, code: KeyCode) -> Vec<Effect> {
+        handle_key(s, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    /// PR #1 (head b1) を選んで `C` で選択画面を開いた状態. new と old が b1 で紐づき, other は紐づかない
     fn opened() -> AppState {
-        let mut s = state(vec![pr(1)]);
+        let mut p = pr(1);
+        p.url = URL.into();
+        p.title = "直す".into();
+        let mut s = state(vec![p]);
         s.claude.sessions = vec![
             session("old", 1, "b1", "/tmp"),
             session("new", 2, "b1", "/tmp/.claude/worktrees/pr-1"),
@@ -332,39 +400,64 @@ mod tests {
             ),
             vec![Effect::ScanClaude, Effect::FetchClaudeLive]
         );
+        let sessions = s.claude.sessions.clone();
+        handle_event(&mut s, Event::ClaudeScanned(Ok(sessions)));
+        handle_event(&mut s, Event::ClaudeLive(Ok(vec![])));
         s
     }
 
-    #[test]
-    fn open_scans_and_lists_linked_sessions() {
-        let s = opened();
-        assert!(s.claude.scanning && s.claude.live_loading);
-        let ids: Vec<&str> = s
-            .claude_choices()
+    fn linked_ids(s: &AppState) -> Vec<(String, LinkSource)> {
+        s.claude_choices()
             .iter()
-            .map(|l| l.session.id.as_str())
-            .collect();
-        assert_eq!(ids, ["new", "old"]);
+            .map(|l| (l.session.id.clone(), l.source))
+            .collect()
+    }
+
+    fn cursor_id(s: &AppState) -> Option<String> {
+        chosen(s).map(|c| c.id.clone())
     }
 
     #[test]
-    fn enter_resumes_in_session_cwd() {
+    fn open_lists_linked_sessions() {
+        let s = opened();
+        assert_eq!(
+            linked_ids(&s),
+            [
+                ("new".to_string(), LinkSource::Branch),
+                ("old".to_string(), LinkSource::Branch)
+            ]
+        );
+    }
+
+    #[test]
+    fn enter_resumes_in_session_cwd_and_rescans_after() {
         let mut s = opened();
         assert_eq!(
-            handle_key(&mut s, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            vec![Effect::SuspendIn {
+            press(&mut s, KeyCode::Enter),
+            vec![Effect::Suspend {
                 cmd: vec!["claude".into(), "--resume".into(), "new".into()],
                 dir: PathBuf::from("/tmp/.claude/worktrees/pr-1"),
             }]
         );
-        // 戻ったら読み直す. 前の読み込みが終わっていれば出す
-        let sessions = s.claude.sessions.clone();
-        handle_event(&mut s, Event::ClaudeScanned(Ok(sessions)));
-        handle_event(&mut s, Event::ClaudeLive(Ok(vec![])));
         assert_eq!(
-            resumed(&mut s),
+            after_suspend(&mut s, None),
             vec![Effect::ScanClaude, Effect::FetchClaudeLive]
         );
+        // 起動できなかった理由は選択画面に出す
+        let mut s = opened();
+        after_suspend(&mut s, Some("/gone が無いので claude を起動しない".into()));
+        assert_eq!(
+            s.claude_menu().unwrap().error.as_deref(),
+            Some("/gone が無いので claude を起動しない")
+        );
+    }
+
+    /// 選択画面が一番上でなければ, エラーはフッターに出して読み直さない
+    #[test]
+    fn after_suspend_without_menu() {
+        let mut s = state(vec![]);
+        assert!(after_suspend(&mut s, Some("gh: not found".into())).is_empty());
+        assert_eq!(s.message.as_ref().unwrap().text, "gh: not found");
     }
 
     #[test]
@@ -372,16 +465,13 @@ mod tests {
         let mut s = opened();
         handle_event(
             &mut s,
-            Event::ClaudeLive(Ok(vec![LiveSession {
-                pid: 42,
-                session_id: "old".into(),
-                cwd: "/tmp".into(),
-                status: "idle".into(),
-            }])),
+            Event::ClaudeLive(Ok(vec![live("old", "idle", "/tmp")])),
         );
-        // 起動中が先に並ぶ
+        // 起動中が先に並ぶ. カーソルは選んでいた new のまま
         assert_eq!(s.claude_choices()[0].session.id, "old");
-        assert!(handle_key(&mut s, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).is_empty());
+        assert_eq!(cursor_id(&s).as_deref(), Some("new"));
+        handle_key(&mut s, key('k'));
+        assert!(press(&mut s, KeyCode::Enter).is_empty());
         assert_eq!(
             s.claude_menu().unwrap().error.as_deref(),
             Some("pid 42 で起動中なので再開しない")
@@ -397,54 +487,85 @@ mod tests {
             vec![Effect::Copy("old".into())]
         );
         handle_key(&mut s, key('j'));
-        assert_eq!(s.claude_menu().unwrap().list.selected(), Some(0));
+        assert_eq!(cursor_id(&s).as_deref(), Some("new"));
         handle_key(&mut s, key('q'));
         assert!(s.claude_menu().is_none());
-        assert!(resumed(&mut s).is_empty());
+        assert!(after_suspend(&mut s, None).is_empty());
     }
 
+    /// 起動中の状態が変わって並びが変わっても, 同じセッションを選んだままにする
     #[test]
-    fn scanned_shrinks_cursor() {
+    fn cursor_follows_session_when_order_changes() {
         let mut s = opened();
         handle_key(&mut s, key('j'));
+        assert_eq!(cursor_id(&s).as_deref(), Some("old"));
+        handle_event(
+            &mut s,
+            Event::ClaudeLive(Ok(vec![live("old", "busy", "/tmp")])),
+        );
+        assert_eq!(s.claude_choices()[0].session.id, "old");
+        assert_eq!(cursor_id(&s).as_deref(), Some("old"));
+        // 選んでいたセッションが消えたら位置を数に収める
         handle_event(
             &mut s,
             Event::ClaudeScanned(Ok(vec![session("new", 2, "b1", "/tmp")])),
         );
-        assert!(!s.claude.scanning);
-        assert_eq!(s.claude_menu().unwrap().list.selected(), Some(0));
+        assert_eq!(cursor_id(&s).as_deref(), Some("new"));
     }
 
-    /// 一覧に無い起動中のセッションが repo にあれば読み直す. repo の外は見ない
+    /// 読んでいる最中に読み直しを求められたら, 終わってからもう一度読む
     #[test]
-    fn unknown_live_session_triggers_scan() {
+    fn rescan_after_running_scan() {
         let mut s = opened();
-        let sessions = s.claude.sessions.clone();
-        handle_event(&mut s, Event::ClaudeScanned(Ok(sessions)));
-        let live = |id: &str, cwd: &str| LiveSession {
-            pid: 1,
-            session_id: id.into(),
-            cwd: cwd.into(),
-            status: "busy".into(),
-        };
-        assert!(
-            handle_event(&mut s, Event::ClaudeLive(Ok(vec![live("x", "/elsewhere")]))).is_empty()
-        );
+        assert_eq!(scan(&mut s), vec![Effect::ScanClaude]);
+        assert!(scan(&mut s).is_empty());
         assert_eq!(
-            handle_event(&mut s, Event::ClaudeLive(Ok(vec![live("x", "/tmp/sub")]))),
+            handle_event(&mut s, Event::ClaudeScanned(Ok(vec![]))),
             vec![Effect::ScanClaude]
         );
+        assert!(
+            handle_event(&mut s, Event::ClaudeScanned(Err(anyhow::anyhow!("boom")))).is_empty()
+        );
+        assert_eq!(
+            s.message.as_ref().unwrap().text,
+            "Claude Code のセッションの読み込み失敗: boom"
+        );
+        assert!(!s.claude.scanning);
     }
 
-    fn press(s: &mut AppState, code: KeyCode) -> Vec<Effect> {
-        handle_key(s, KeyEvent::new(code, KeyModifiers::NONE))
+    /// 一覧に無い起動中のセッションが repo にあれば読み直す. 同じセッションでは 1 回だけ. repo の外は見ない
+    #[test]
+    fn unknown_live_session_triggers_scan_once() {
+        let mut s = opened();
+        assert!(
+            handle_event(
+                &mut s,
+                Event::ClaudeLive(Ok(vec![live("x", "busy", "/elsewhere")]))
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            handle_event(
+                &mut s,
+                Event::ClaudeLive(Ok(vec![live("x", "idle", "/tmp/sub")]))
+            ),
+            vec![Effect::ScanClaude]
+        );
+        handle_event(&mut s, Event::ClaudeScanned(Ok(vec![])));
+        assert!(
+            handle_event(
+                &mut s,
+                Event::ClaudeLive(Ok(vec![live("x", "idle", "/tmp/sub")]))
+            )
+            .is_empty()
+        );
     }
 
-    fn linked_ids(s: &AppState) -> Vec<(String, &'static str)> {
-        s.claude_choices()
-            .iter()
-            .map(|l| (l.session.id.clone(), l.source.label()))
-            .collect()
+    fn unlink_op(session: &str) -> Effect {
+        Effect::ChangeClaudeLinks(vec![LinkOp::Unlink {
+            pr: URL.into(),
+            session: session.into(),
+        }])
     }
 
     /// `x` は 2 回で外す. 推定の紐づけも除外に入れて出さなくなる. 他のキーを挟むと取りやめる
@@ -461,9 +582,16 @@ mod tests {
         handle_key(&mut s, key('k'));
 
         handle_key(&mut s, key('x'));
-        assert_eq!(handle_key(&mut s, key('x')), vec![Effect::SaveClaudeLinks]);
-        assert_eq!(linked_ids(&s), [("old".to_string(), "branch")]);
-        assert!(s.claude.links.is_excluded("", "new"));
+        assert_eq!(handle_key(&mut s, key('x')), vec![unlink_op("new")]);
+        assert_eq!(linked_ids(&s), [("old".to_string(), LinkSource::Branch)]);
+        assert!(s.claude.links.is_excluded(URL, "new"));
+    }
+
+    fn attach_choices(s: &AppState) -> Vec<String> {
+        s.claude_attach_choices()
+            .iter()
+            .map(|c| c.id.clone())
+            .collect()
     }
 
     /// `a` で紐づいていないセッションを選んで紐づける. 何も選ばなければカーソルの項目
@@ -471,33 +599,29 @@ mod tests {
     fn attach_from_picker() {
         let mut s = opened();
         handle_key(&mut s, key('a'));
-        assert!(s.claude_picker().is_some());
-        let choices = |s: &AppState| -> Vec<String> {
-            s.claude_attach_choices()
-                .iter()
-                .map(|c| c.id.clone())
-                .collect()
-        };
-        assert_eq!(choices(&s), ["other"]);
+        assert_eq!(attach_choices(&s), ["other"]);
         // 文字は絞り込みに使う
         handle_key(&mut s, key('z'));
-        assert!(choices(&s).is_empty());
+        assert!(attach_choices(&s).is_empty());
         press(&mut s, KeyCode::Backspace);
-        assert_eq!(press(&mut s, KeyCode::Enter), vec![Effect::SaveClaudeLinks]);
-        assert!(s.claude_picker().is_none());
-        assert!(s.claude_menu().is_some());
+        let effects = press(&mut s, KeyCode::Enter);
+        let [Effect::ChangeClaudeLinks(ops)] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        assert!(
+            matches!(&ops[..], [LinkOp::Link { pr, session, .. }] if pr == URL && session == "other")
+        );
+        assert!(s.claude_picker().is_none() && s.claude_menu().is_some());
         assert_eq!(
             linked_ids(&s),
             [
-                ("other".to_string(), "手動"),
-                ("new".to_string(), "branch"),
-                ("old".to_string(), "branch")
+                ("other".to_string(), LinkSource::Manual),
+                ("new".to_string(), LinkSource::Branch),
+                ("old".to_string(), LinkSource::Branch)
             ]
         );
-        // 手動の紐づけは x で外せる
-        handle_key(&mut s, key('x'));
-        handle_key(&mut s, key('x'));
-        assert_eq!(linked_ids(&s).len(), 2);
+        // 紐づけても選んでいたセッションのまま
+        assert_eq!(cursor_id(&s).as_deref(), Some("new"));
     }
 
     #[test]
@@ -512,14 +636,14 @@ mod tests {
         assert_eq!(linked_ids(&s).len(), 4);
 
         handle_key(&mut s, key('a'));
-        assert!(s.claude_attach_choices().is_empty());
+        assert!(attach_choices(&s).is_empty());
         assert!(press(&mut s, KeyCode::Enter).is_empty());
         handle_key(&mut s, key('a'));
         press(&mut s, KeyCode::Esc);
         assert!(s.claude_picker().is_none() && s.claude_menu().is_some());
     }
 
-    /// 紐づけのファイルが読めなかったときは, 上書きしないよう a と x を止める
+    /// 紐づけのファイルが読めなかったときは, 上書きしないよう a, x, n を止める
     #[test]
     fn broken_links_file_blocks_changes() {
         let mut s = opened();
@@ -532,60 +656,74 @@ mod tests {
         );
         handle_key(&mut s, key('x'));
         assert!(handle_key(&mut s, key('x')).is_empty());
+        assert!(handle_key(&mut s, key('n')).is_empty());
         assert_eq!(linked_ids(&s).len(), 2);
     }
 
-    /// `n` は PR の head を checkout 中でなければ worktree を用意し, 用意できたら紐づけてから起動する
-    #[test]
-    fn new_session_in_worktree() {
-        let mut s = opened();
-        assert_eq!(
-            handle_key(&mut s, key('n')),
-            vec![Effect::PrepareClaude {
-                number: 1,
-                in_main: false
-            }]
-        );
-        // 用意している間は出し直さない
-        assert!(handle_key(&mut s, key('n')).is_empty());
-        let dir = PathBuf::from("/tmp/.claude/worktrees/pr-1");
-        assert_eq!(
-            handle_event(
-                &mut s,
-                Event::ClaudePrepared {
-                    number: 1,
-                    res: Ok((dir.clone(), "new-id".into())),
-                }
-            ),
-            vec![
-                Effect::SaveClaudeLinks,
-                Effect::SuspendIn {
-                    cmd: vec![
-                        "claude".into(),
-                        "--session-id".into(),
-                        "new-id".into(),
-                        "-n".into(),
-                        "#1".into()
-                    ],
-                    dir,
-                }
-            ]
-        );
-        assert!(!s.claude_menu().unwrap().preparing);
-        assert!(s.claude.links.is_linked("", "new-id"));
+    fn pr_ref() -> PrRef {
+        PrRef {
+            number: 1,
+            url: URL.into(),
+            head: "b1".into(),
+            base: "main".into(),
+        }
     }
 
+    /// `n` は場所の用意を頼み, 用意できたら紐づけてから起動する. 用意している間は Esc/q 以外を受けない
     #[test]
-    fn new_session_in_main_when_checked_out() {
+    fn new_session() {
         let mut s = opened();
-        s.local.current_branch = "b1".into();
         assert_eq!(
             handle_key(&mut s, key('n')),
-            vec![Effect::PrepareClaude {
-                number: 1,
-                in_main: true
-            }]
+            vec![Effect::PrepareClaude(pr_ref())]
         );
+        for c in ['n', 'x', 'a', 'y', 'j'] {
+            assert!(handle_key(&mut s, key(c)).is_empty(), "{c}");
+        }
+        assert!(press(&mut s, KeyCode::Enter).is_empty());
+        assert!(s.claude_picker().is_none());
+        let dir = PathBuf::from("/tmp/.claude/worktrees/pr-1");
+        let effects = handle_event(
+            &mut s,
+            Event::ClaudePrepared {
+                number: 1,
+                res: Ok((dir.clone(), "new-id".into())),
+            },
+        );
+        let [Effect::ChangeClaudeLinks(ops), suspend] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        assert!(
+            matches!(&ops[..], [LinkOp::Link { pr, session, .. }] if pr == URL && session == "new-id")
+        );
+        assert_eq!(
+            suspend,
+            &Effect::Suspend {
+                cmd: vec![
+                    "claude".into(),
+                    "--session-id".into(),
+                    "new-id".into(),
+                    "-n".into(),
+                    "#1 直す".into()
+                ],
+                dir,
+            }
+        );
+        assert!(s.claude.preparing.is_empty());
+        assert!(s.claude.links.is_linked(URL, "new-id"));
+    }
+
+    /// 閉じて開き直しても, 用意している PR では 2 つ目を出さない
+    #[test]
+    fn new_session_once_per_pr() {
+        let mut s = opened();
+        handle_key(&mut s, key('n'));
+        handle_key(&mut s, key('q'));
+        handle_key(
+            &mut s,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
+        assert!(handle_key(&mut s, key('n')).is_empty());
     }
 
     #[test]
@@ -600,9 +738,11 @@ mod tests {
             },
         );
         assert!(effects.is_empty());
-        let menu = s.claude_menu().unwrap();
-        assert!(!menu.preparing);
-        assert_eq!(menu.error.as_deref(), Some("already used by worktree"));
+        assert_eq!(
+            s.claude_menu().unwrap().error.as_deref(),
+            Some("already used by worktree")
+        );
+        assert!(s.claude.preparing.is_empty());
 
         // 閉じた後に届いたら起動せず, 用意した場所だけ知らせる
         handle_key(&mut s, key('n'));
@@ -615,7 +755,7 @@ mod tests {
             },
         );
         assert!(effects.is_empty());
-        assert!(!s.claude.links.is_linked("", "id"));
+        assert!(!s.claude.links.is_linked(URL, "id"));
         assert_eq!(
             s.message.as_ref().unwrap().text,
             "#1 のセッションの場所を用意した: /tmp/w"

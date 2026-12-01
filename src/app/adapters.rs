@@ -93,10 +93,6 @@ impl Github for GhCli {
         gh::linear_review_url(&self.dir, &self.repo, number)
     }
 
-    fn pr_worktree(&self, number: u64) -> Result<PathBuf> {
-        gh::pr_worktree(&self.dir, number)
-    }
-
     fn fetch_labels(&self) -> Result<Vec<Label>> {
         gh::fetch_labels(&self.dir, &self.repo)
     }
@@ -113,6 +109,10 @@ pub struct GitCli {
 impl Git for GitCli {
     fn read_local_state(&self) -> Result<LocalState> {
         git::read_local_state(&self.dir)
+    }
+
+    fn pr_worktree(&self, number: u64, head: &str) -> Result<PathBuf> {
+        git::pr_worktree(&self.dir, number, head)
     }
 }
 

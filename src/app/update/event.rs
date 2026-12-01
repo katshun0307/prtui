@@ -41,11 +41,11 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
         Event::ClaudeScanned(res) => {
             state.claude.scanning = false;
             match res {
-                Ok(sessions) => {
-                    state.claude.sessions = sessions;
-                    claude::clamp(state);
-                }
+                Ok(sessions) => claude::keep_cursor(state, |s| s.claude.sessions = sessions),
                 Err(e) => state.error(format!("Claude Code のセッションの読み込み失敗: {e}")),
+            }
+            if std::mem::take(&mut state.claude.rescan) {
+                return claude::scan(state);
             }
             vec![]
         }
@@ -53,14 +53,24 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
             state.claude.live_loading = false;
             // 5 秒ごとに読むので, 失敗はフッターに出さず前の状態を出し続ける
             if let Ok(live) = res {
-                state.claude.live = live;
-                claude::clamp(state);
-                // repo で一覧に無いセッションが起動していれば, 外で始めたセッションなので読み直す
-                let unknown = state.claude.live.iter().any(|l| {
-                    l.cwd.starts_with(&state.dir)
-                        && !state.claude.sessions.iter().any(|s| s.id == l.session_id)
-                });
-                if unknown {
+                claude::keep_cursor(state, |s| s.claude.live = live);
+                // repo で一覧に無いセッションが起動していれば, 外で始めたセッションなので読み直す.
+                // 最初の入力までは jsonl が無いことがあるので, 同じセッションでは 1 回だけ読み直す
+                let unknown: Vec<String> = state
+                    .claude
+                    .live
+                    .iter()
+                    .filter(|l| {
+                        l.cwd.starts_with(&state.dir)
+                            && !state.claude.sessions.iter().any(|s| s.id == l.session_id)
+                    })
+                    .map(|l| l.session_id.clone())
+                    .collect();
+                let mut fresh = false;
+                for id in unknown {
+                    fresh |= state.claude.scanned_for.insert(id);
+                }
+                if fresh {
                     return claude::scan(state);
                 }
             }

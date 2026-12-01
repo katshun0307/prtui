@@ -21,7 +21,7 @@ mod picker;
 mod pr_view;
 mod reviewer;
 
-pub use claude::resumed;
+pub use claude::after_suspend;
 pub use event::handle_event;
 
 /// 全件を取り直す間隔
@@ -79,7 +79,7 @@ pub fn tick(state: &mut AppState, now: Instant) -> Vec<Effect> {
             .last_live
             .is_none_or(|t| now.saturating_duration_since(t) >= CLAUDE_POLL)
     {
-        effects.extend(claude::fetch_live(state, Some(now)));
+        effects.extend(claude::poll_live(state, now));
     }
     if state
         .last_fetch
@@ -214,13 +214,14 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             .collect(),
         KeyCode::Char('d') => state
             .selected()
-            .map(|p| {
-                Effect::Suspend(vec![
+            .map(|p| Effect::Suspend {
+                cmd: vec![
                     "gh".into(),
                     "pr".into(),
                     "diff".into(),
                     p.number.to_string(),
-                ])
+                ],
+                dir: state.dir.clone(),
             })
             .into_iter()
             .collect(),
@@ -612,12 +613,10 @@ mod tests {
         let mut s = state(vec![pr(7)]);
         assert_eq!(
             handle_key(&mut s, key('d')),
-            vec![Effect::Suspend(vec![
-                "gh".into(),
-                "pr".into(),
-                "diff".into(),
-                "7".into()
-            ])]
+            vec![Effect::Suspend {
+                cmd: vec!["gh".into(), "pr".into(), "diff".into(), "7".into()],
+                dir: "/tmp".into(),
+            }]
         );
     }
 
