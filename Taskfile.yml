@@ -24,6 +24,7 @@ tasks:
       - cargo install --path .
 
   schema:
-    desc: GitHub の公開 GraphQL schema を取り直す. クエリの検証は cargo test で行う
+    desc: GitHub と Linear の公開 GraphQL schema を取り直す. クエリの検証は cargo test で行う
     cmds:
       - curl -sSfL https://docs.github.com/public/fpt/schema.docs.graphql -o src/infra/graphql/schema.graphql
+      - curl -sSfL https://raw.githubusercontent.com/linear/linear/master/packages/sdk/src/schema.graphql -o src/infra/linear/schema.graphql

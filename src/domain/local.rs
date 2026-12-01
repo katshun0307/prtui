@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::domain::devin::DevinConfig;
+use crate::domain::issue::LinearConfig;
 use crate::domain::pr::Pr;
 
 #[derive(Debug, Default, Clone)]
@@ -20,6 +21,11 @@ pub struct LocalState {
     pub devin: Option<DevinConfig>,
     /// git config `prtui.tab` の値. 自分タブとレビュータブの後ろに足すタブ
     pub tabs: Vec<TabQuery>,
+    /// git config `prtui.linear-token`. Linear タブの issue を取る API key. 未設定なら None
+    pub linear: Option<LinearConfig>,
+    /// git config `prtui.linear-tab` の値. 追加のタブの後ろに足す Linear の issue のタブ.
+    /// `query` は Linear の絞り込み (`domain::issue::parse_filter` で解釈する)
+    pub linear_tabs: Vec<TabQuery>,
     /// git config `prtui.approve-body` の値. PR ビューで承認するときのエディタの初期値 (`LGTM 👍` など)
     pub approve_body: Option<String>,
     /// git config `prtui.editor` の値. Devin への送信 (`e`) と PR ビューのレビューで本文を書くエディタ.

@@ -6,17 +6,18 @@ use std::sync::Arc;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
-use super::ports::{CacheStore, Desktop, Devin, Git, Github, Ports};
+use super::ports::{CacheStore, Desktop, Devin, Git, Github, Linear, Ports};
 use crate::domain::cache::Cache;
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
+use crate::domain::issue::{Issue, LinearConfig};
 use crate::domain::label::Label;
 use crate::domain::local::LocalState;
 use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
 use crate::domain::op::PrOp;
 use crate::domain::pr::Pr;
-use crate::infra::{cache, devin, gh, git, process};
+use crate::infra::{cache, devin, gh, git, linear, process};
 
 pub struct GhCli {
     pub dir: PathBuf,
@@ -34,6 +35,10 @@ impl Github for GhCli {
 
     fn fetch_custom(&self, query: &str) -> Result<Vec<Pr>> {
         gh::fetch_custom(&self.dir, &self.repo, query)
+    }
+
+    fn fetch_open_prs(&self, numbers: &[u64]) -> Result<Vec<Pr>> {
+        gh::fetch_open_prs(&self.dir, &self.repo, numbers)
     }
 
     fn fetch_pr(&self, number: u64) -> Result<Option<Pr>> {
@@ -129,6 +134,16 @@ impl Devin for DevinCurl {
     }
 }
 
+pub struct LinearCurl {
+    pub repo: String,
+}
+
+impl Linear for LinearCurl {
+    fn fetch_issues(&self, cfg: &LinearConfig, filter: &str) -> Result<Vec<Issue>> {
+        linear::fetch_issues(cfg, &self.repo, filter)
+    }
+}
+
 pub struct FileCache {
     pub repo: String,
 }
@@ -167,6 +182,7 @@ pub fn real_ports(dir: PathBuf, repo: String) -> Ports {
         }),
         git: Arc::new(GitCli { dir: dir.clone() }),
         devin: Arc::new(DevinCurl { repo: repo.clone() }),
+        linear: Arc::new(LinearCurl { repo: repo.clone() }),
         cache: Arc::new(FileCache { repo }),
         desktop: Arc::new(MacDesktop { dir }),
     }

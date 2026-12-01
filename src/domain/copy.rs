@@ -1,3 +1,4 @@
+use crate::domain::issue::Issue;
 use crate::domain::linear::{issue_url, linear_issue_key};
 use crate::domain::pr::Pr;
 
@@ -38,9 +39,30 @@ pub fn copy_items(pr: &Pr, linear_workspace: Option<&str>) -> Vec<CopyItem> {
     items
 }
 
+/// Linear タブの issue の行からコピーできる値. キーは PR の項目と同じ意味のものに揃える
+pub fn issue_copy_items(issue: &Issue) -> Vec<CopyItem> {
+    let item = |key, label, value: String| CopyItem {
+        key,
+        label,
+        value: Ok(value),
+    };
+    vec![
+        item('i', "issue キー", issue.identifier.clone()),
+        item('t', "タイトル", issue.title.clone()),
+        item('u', "issue の URL", issue.url.clone()),
+        item('b', "ブランチ名", issue.branch_name.clone()),
+        item(
+            'm',
+            "Markdown リンク",
+            format!("[{} {}]({})", issue.identifier, issue.title, issue.url),
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::copy_items;
+    use super::{copy_items, issue_copy_items};
+    use crate::domain::issue::Issue;
     use crate::domain::pr::Pr;
 
     fn value(items: &[super::CopyItem], key: char) -> Result<&str, &str> {
@@ -73,6 +95,21 @@ mod tests {
         assert!(items.iter().all(|i| i.key != 'l'));
         let items = copy_items(&pr, Some("ws"));
         assert_eq!(value(&items, 'l'), Err("issue キーが無い"));
+    }
+
+    #[test]
+    fn values_from_issue() {
+        let issue = Issue {
+            branch_name: "eng-1-fix".into(),
+            ..Issue::fixture("ENG-1", &[])
+        };
+        let items = issue_copy_items(&issue);
+        assert_eq!(value(&items, 'i'), Ok("ENG-1"));
+        assert_eq!(value(&items, 'b'), Ok("eng-1-fix"));
+        assert_eq!(
+            value(&items, 'm'),
+            Ok("[ENG-1 ENG-1 のタイトル](https://linear.app/ws/issue/ENG-1)")
+        );
     }
 
     #[test]

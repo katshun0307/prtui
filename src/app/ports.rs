@@ -11,6 +11,7 @@ use crate::domain::cache::Cache;
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
+use crate::domain::issue::{Issue, LinearConfig};
 use crate::domain::label::Label;
 use crate::domain::local::LocalState;
 use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
@@ -24,6 +25,8 @@ pub trait Github: Send + Sync + 'static {
     fn fetch_prs(&self) -> Result<Vec<Pr>>;
     fn fetch_reviews(&self) -> Result<Vec<Pr>>;
     fn fetch_custom(&self, query: &str) -> Result<Vec<Pr>>;
+    /// Linear タブの issue に紐づく PR. numbers のうち open のものを番号の昇順で返す
+    fn fetch_open_prs(&self, numbers: &[u64]) -> Result<Vec<Pr>>;
     /// open でなくなっていれば None
     fn fetch_pr(&self, number: u64) -> Result<Option<Pr>>;
     /// PR ビューの説明とコメント. open でない PR も取れる
@@ -65,6 +68,12 @@ pub trait Devin: Send + Sync + 'static {
     fn send_message(&self, cfg: &DevinConfig, id: &str, text: &str) -> Result<DevinSession>;
 }
 
+/// Linear API. issue の attachment を絞る repo は実装が持つ
+pub trait Linear: Send + Sync + 'static {
+    /// filter (`prtui.linear-tab` の `名前=` の後ろ) に当たる issue. 解釈できなければエラー
+    fn fetch_issues(&self, cfg: &LinearConfig, filter: &str) -> Result<Vec<Issue>>;
+}
+
 /// PR 一覧のキャッシュ
 pub trait CacheStore: Send + Sync + 'static {
     /// 無い, 読めないときは None
@@ -83,6 +92,7 @@ pub struct Ports {
     pub gh: Arc<dyn Github>,
     pub git: Arc<dyn Git>,
     pub devin: Arc<dyn Devin>,
+    pub linear: Arc<dyn Linear>,
     pub cache: Arc<dyn CacheStore>,
     pub desktop: Arc<dyn Desktop>,
 }
@@ -117,11 +127,12 @@ pub(crate) mod fake {
     use anyhow::{Result, anyhow};
     use chrono::{DateTime, Utc};
 
-    use super::{CacheStore, Desktop, Devin, Git, Github, Ports};
+    use super::{CacheStore, Desktop, Devin, Git, Github, Linear, Ports};
     use crate::domain::cache::Cache;
     use crate::domain::conversation::{Conversation, ReviewAction};
     use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
     use crate::domain::diff::Diff;
+    use crate::domain::issue::{Issue, LinearConfig};
     use crate::domain::label::Label;
     use crate::domain::local::LocalState;
     use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
@@ -138,6 +149,8 @@ pub(crate) mod fake {
         pub prs: Mutex<Result<Vec<Pr>, String>>,
         pub reviews: Mutex<Result<Vec<Pr>, String>>,
         pub custom: Mutex<Result<Vec<Pr>, String>>,
+        /// `fetch_open_prs` の結果. 頼まれた番号のものだけを返す
+        pub open_prs: Mutex<Result<Vec<Pr>, String>>,
         /// `fetch_pr` が順に返す結果. 最後の 1 つは使い切らずに返し続ける. 空なら Ok(None)
         pub pr: Mutex<VecDeque<Result<Option<Pr>, String>>>,
         /// update_branch, checkout, change_state, request_reviews, view_web, edit_labels,
@@ -158,6 +171,7 @@ pub(crate) mod fake {
                 prs: Mutex::new(Ok(vec![])),
                 reviews: Mutex::new(Ok(vec![])),
                 custom: Mutex::new(Ok(vec![])),
+                open_prs: Mutex::new(Ok(vec![])),
                 pr: Mutex::default(),
                 op: Mutex::new(Ok(String::new())),
                 linear: Mutex::new(Ok(None)),
@@ -197,6 +211,15 @@ pub(crate) mod fake {
         fn fetch_custom(&self, query: &str) -> Result<Vec<Pr>> {
             self.record(format!("fetch_custom {query}"));
             cloned(&self.custom)
+        }
+
+        fn fetch_open_prs(&self, numbers: &[u64]) -> Result<Vec<Pr>> {
+            self.record(format!("fetch_open_prs {numbers:?}"));
+            let prs = cloned(&self.open_prs)?;
+            Ok(prs
+                .into_iter()
+                .filter(|p| numbers.contains(&p.number))
+                .collect())
         }
 
         fn fetch_pr(&self, number: u64) -> Result<Option<Pr>> {
@@ -346,6 +369,30 @@ pub(crate) mod fake {
         }
     }
 
+    pub struct FakeLinear {
+        pub calls: Mutex<Vec<String>>,
+        pub issues: Mutex<Result<Vec<Issue>, String>>,
+    }
+
+    impl Default for FakeLinear {
+        fn default() -> Self {
+            Self {
+                calls: Mutex::default(),
+                issues: Mutex::new(Ok(vec![])),
+            }
+        }
+    }
+
+    impl Linear for FakeLinear {
+        fn fetch_issues(&self, _: &LinearConfig, filter: &str) -> Result<Vec<Issue>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("fetch_issues {filter}"));
+            cloned(&self.issues)
+        }
+    }
+
     /// ファイルの代わりにメモリに持つキャッシュ
     #[derive(Default)]
     pub struct MemCache {
@@ -400,6 +447,7 @@ pub(crate) mod fake {
         pub gh: Arc<FakeGh>,
         pub git: Arc<FakeGit>,
         pub devin: Arc<FakeDevin>,
+        pub linear: Arc<FakeLinear>,
         pub cache: Arc<MemCache>,
         pub desktop: Arc<FakeDesktop>,
     }
@@ -410,6 +458,7 @@ pub(crate) mod fake {
                 gh: self.gh.clone(),
                 git: self.git.clone(),
                 devin: self.devin.clone(),
+                linear: self.linear.clone(),
                 cache: self.cache.clone(),
                 desktop: self.desktop.clone(),
             }

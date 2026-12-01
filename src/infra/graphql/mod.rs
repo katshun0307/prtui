@@ -12,11 +12,11 @@ use crate::domain::pr::{Check, CheckState, MyReview, Pr, Reviewer, ReviewerState
 
 pub(crate) use query::{
     MUTATION_RESOLVE, MUTATION_UNRESOLVE, QUERY, QUERY_CONVERSATION, QUERY_CUSTOM, QUERY_ONE,
-    QUERY_REVIEW,
+    QUERY_REVIEW, query_numbers,
 };
 use raw::{
-    CommentNode, Context_, ConversationResponse, CustomResponse, OneResponse, RawPr,
-    RequestedReviewer, Response, Review, ReviewRequest, ReviewResponse,
+    CommentNode, Context_, ConversationResponse, CustomResponse, NumberedResponse, OneResponse,
+    PrState, RawPr, RequestedReviewer, Response, Review, ReviewRequest, ReviewResponse,
 };
 
 /// author / assignee の検索結果を解析し, Pr に変換して番号で重複を除く. 並べ替えはしない
@@ -165,6 +165,60 @@ pub(crate) fn parse_one(json: &str) -> Result<Option<Pr>> {
         .pull_request
         .filter(|r| r.state == "OPEN")
         .and_then(convert))
+}
+
+/// GraphQL の応答の errors がすべて NOT_FOUND で, data がある.
+/// 番号で並べたクエリで, attachment の URL の番号が PR でない (消された, issue だった) ときにこうなる.
+/// gh はこのとき data を stdout に出して非 0 で終わる
+pub(crate) fn only_not_found(json: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Partial {
+        data: Option<serde_json::Value>,
+        #[serde(default)]
+        errors: Vec<PartialError>,
+    }
+    #[derive(serde::Deserialize)]
+    struct PartialError {
+        #[serde(rename = "type", default)]
+        kind: String,
+    }
+    serde_json::from_str::<Partial>(json).is_ok_and(|p| {
+        p.data.is_some_and(|d| !d.is_null())
+            && !p.errors.is_empty()
+            && p.errors.iter().all(|e| e.kind == "NOT_FOUND")
+    })
+}
+
+/// `query_numbers(_, false)` の応答から open の PR の番号を昇順で返す
+pub(crate) fn parse_open_numbers(json: &str) -> Result<Vec<u64>> {
+    let resp: NumberedResponse<PrState> =
+        serde_json::from_str(json).context("GraphQL レスポンスの解析に失敗")?;
+    let mut out: Vec<u64> = resp
+        .data
+        .repository
+        .into_values()
+        .flatten()
+        .filter(|p| p.state == "OPEN")
+        .map(|p| p.number)
+        .collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// `query_numbers(_, true)` の応答から open の PR を番号の昇順で返す. 取る間に閉じられたものは除く
+pub(crate) fn parse_numbered(json: &str) -> Result<Vec<Pr>> {
+    let resp: NumberedResponse<RawPr> =
+        serde_json::from_str(json).context("GraphQL レスポンスの解析に失敗")?;
+    let mut out: Vec<Pr> = resp
+        .data
+        .repository
+        .into_values()
+        .flatten()
+        .filter(|r| r.state == "OPEN")
+        .filter_map(convert)
+        .collect();
+    out.sort_by_key(|p| p.number);
+    Ok(out)
 }
 
 fn convert(r: RawPr) -> Option<Pr> {
@@ -499,6 +553,40 @@ mod tests {
             ],
         );
         assert_eq!(names(&rs), vec![("z", ReviewerState::Approved)]);
+    }
+
+    #[test]
+    fn not_found_only_is_partial_success() {
+        let partial = r#"{"data":{"repository":{"p1":{"number":1,"state":"MERGED"},"p9":null}},
+            "errors":[{"type":"NOT_FOUND","path":["repository","p9"],"message":"Could not resolve"}]}"#;
+        assert!(only_not_found(partial));
+        let other =
+            r#"{"data":{"repository":{}},"errors":[{"type":"RATE_LIMITED","message":"x"}]}"#;
+        assert!(!only_not_found(other));
+        assert!(!only_not_found(
+            r#"{"data":null,"errors":[{"type":"NOT_FOUND"}]}"#
+        ));
+        assert!(!only_not_found(r#"{"data":{"repository":{}}}"#));
+        assert!(!only_not_found("gh: error"));
+    }
+
+    #[test]
+    fn numbered_keeps_open_ones_in_number_order() {
+        let states = r#"{"data":{"repository":{
+            "p9":{"number":9,"state":"OPEN"},
+            "p3":{"number":3,"state":"MERGED"},
+            "p1":{"number":1,"state":"OPEN"},
+            "p5":null
+        }}}"#;
+        assert_eq!(parse_open_numbers(states).unwrap(), vec![1, 9]);
+        let full = r#"{"data":{"repository":{
+            "p9":{"number":9,"title":"b","state":"OPEN"},
+            "p1":{"number":1,"title":"a","state":"OPEN"},
+            "p2":{"number":2,"title":"c","state":"CLOSED"}
+        }}}"#;
+        let prs = parse_numbered(full).unwrap();
+        let got: Vec<(u64, &str)> = prs.iter().map(|p| (p.number, p.title.as_str())).collect();
+        assert_eq!(got, vec![(1, "a"), (9, "b")]);
     }
 
     #[test]

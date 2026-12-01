@@ -5,9 +5,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Row, Table};
 
 use super::format::{ago, devin_label};
-use super::{DIM, HEADER_FG, SELECTED_BG, devin_style};
-use crate::app::{AppState, Tab};
+use super::{DIM, HEADER_FG, SELECTED_BG, devin_style, hex_dot};
+use crate::app::{AppState, ListRow, Tab};
 use crate::domain::devin::DevinSession;
+use crate::domain::issue::Issue;
 use crate::domain::local::LocalState;
 use crate::domain::pr::{CheckState, MyReview, Pr, ReviewerState};
 
@@ -16,16 +17,27 @@ pub(super) fn draw_table(f: &mut Frame, state: &mut AppState, area: ratatui::lay
         Tab::Mine => MINE,
         Tab::Review => REVIEW,
         Tab::Custom(_) => CUSTOM,
+        Tab::Linear(_) => LINEAR,
     }
     .iter()
     .filter(|c| (c.shown)(state))
     .collect();
-    let rows: Vec<Row> = state
-        .visible()
+    let list_rows = state.list().rows();
+    let pr_count = list_rows
+        .iter()
+        .filter(|r| matches!(r, ListRow::Pr { .. }))
+        .count();
+    let rows: Vec<Row> = list_rows
         .into_iter()
-        .map(|p| Row::new(columns.iter().map(|c| (c.cell)(state, p))))
+        .map(|r| match r {
+            ListRow::Pr { pr, depth } => Row::new(columns.iter().map(|c| match c.nested {
+                Some(nested) => nested(pr, depth),
+                None => (c.cell)(state, pr),
+            })),
+            ListRow::Issue(i) => Row::new(columns.iter().map(|c| (c.issue)(state, i))),
+        })
         .collect();
-    let title = table_title(state, rows.len());
+    let title = table_title(state, pr_count);
     let table = Table::new(rows, columns.iter().map(|c| c.width))
         .header(
             Row::new(columns.iter().map(|c| c.header)).style(
@@ -50,12 +62,20 @@ struct Column {
     header: &'static str,
     width: Constraint,
     cell: fn(&AppState, &Pr) -> Cell<'static>,
+    /// Linear タブの issue の行のセル. PR のタブでは使わない
+    issue: fn(&AppState, &Issue) -> Cell<'static>,
+    /// Linear タブの PR の行で, issue の下の段 (0 始まり) に応じて cell の代わりに使う. 字下げするタイトルだけが持つ
+    nested: Option<fn(&Pr, usize) -> Cell<'static>>,
     /// 列を出すかどうか. 連携の設定が無ければ空になるだけの列を隠すのに使う
     shown: fn(&AppState) -> bool,
 }
 
 fn always(_: &AppState) -> bool {
     true
+}
+
+fn no_issue_cell(_: &AppState, _: &Issue) -> Cell<'static> {
+    Cell::from("")
 }
 
 /// 幅が固定の列
@@ -68,6 +88,8 @@ const fn col(
         header,
         width: Constraint::Length(width),
         cell,
+        issue: no_issue_cell,
+        nested: None,
         shown: always,
     }
 }
@@ -91,6 +113,8 @@ const TITLE: Column = Column {
     header: "タイトル",
     width: Constraint::Fill(1),
     cell: |_, p| Cell::from(p.title.clone()),
+    issue: no_issue_cell,
+    nested: None,
     shown: always,
 };
 
@@ -148,6 +172,74 @@ const CUSTOM: &[Column] = &[
     TITLE,
 ];
 
+/// Linear タブ. issue の行の後にその issue に紐づく open PR を字下げして並べる.
+/// 他人の PR が混ざるので Author を出し, issue の行では同じ列に issue の assignee を出す.
+/// issue の行の CI から Local までは空にする
+const LINEAR: &[Column] = &[
+    Column {
+        issue: |_, i| Cell::from(i.identifier.clone()).bold(),
+        ..col("#", 9, |_, p| Cell::from(format!("#{}", p.number)))
+    },
+    Column {
+        issue: |_, i| issue_state_cell(i),
+        ..col("状態", 13, |_, p| state_cell(p))
+    },
+    Column {
+        issue: |_, i| priority_cell(i),
+        ..col("優先度", 6, |_, _| Cell::from(""))
+    },
+    CI,
+    THREADS,
+    SIZE,
+    REVIEWER,
+    Column {
+        issue: |_, i| match &i.assignee {
+            Some(a) => Cell::from(a.clone()),
+            None => Cell::from("-").fg(DIM),
+        },
+        ..col("担当", 12, |_, p| Cell::from(p.author.clone()))
+    },
+    LOCAL,
+    DEVIN,
+    Column {
+        issue: |_, i| Cell::from(ago(i.updated_at)).fg(DIM),
+        ..UPDATED
+    },
+    Column {
+        issue: |_, i| Cell::from(i.title.clone()).bold(),
+        nested: Some(nested_title_cell),
+        ..TITLE
+    },
+];
+
+/// issue の state. 前の ● は Linear で設定した state の色
+fn issue_state_cell(i: &Issue) -> Cell<'static> {
+    Cell::from(Line::from(vec![
+        hex_dot(&i.state.color),
+        Span::raw(i.state.name.clone()),
+    ]))
+}
+
+/// Urgent は red, High は yellow, Low は DIM. 優先度なしは DIM の `-`
+fn priority_cell(i: &Issue) -> Cell<'static> {
+    let label = Cell::from(i.priority_label.clone());
+    match i.priority {
+        1 => label.red().bold(),
+        2 => label.yellow(),
+        3 => label,
+        4 => label.fg(DIM),
+        _ => Cell::from("-").fg(DIM),
+    }
+}
+
+/// issue の下の PR. 自分タブの stack と同じく `└` で字下げし, issue の中の stack はさらに 1 段ずつ下げる
+fn nested_title_cell(p: &Pr, depth: usize) -> Cell<'static> {
+    Cell::from(Line::from(vec![
+        Span::raw(format!("{}└ ", "  ".repeat(depth))).fg(DIM),
+        Span::raw(p.title.clone()),
+    ]))
+}
+
 /// 先頭の assignee と残りの人数 `alice +1`. 全員は詳細欄に出す. 居なければ DIM の `-`
 fn assignee_cell(p: &Pr) -> Cell<'static> {
     match p.assignees.as_slice() {
@@ -160,17 +252,21 @@ fn assignee_cell(p: &Pr) -> Cell<'static> {
     }
 }
 
-/// ` PR n 件 (更新中…) `. 取得に失敗していれば赤でエラーを足す
+/// ` PR n 件 (更新中…) `. Linear タブは ` issue n 件 PR m 件 `. 取得に失敗していれば赤でエラーを足す
 fn table_title(state: &AppState, count: usize) -> Line<'static> {
     let list = state.list();
     let mut syncing: Vec<_> = state.syncing.iter().map(|n| format!("#{n}")).collect();
     syncing.sort();
+    let counts = match &list.issues {
+        Some(issues) => format!("issue {} 件 PR {count} 件", issues.len()),
+        None => format!("PR {count} 件"),
+    };
     let text = if list.loading {
-        format!(" PR {count} 件 (更新中…) ")
+        format!(" {counts} (更新中…) ")
     } else if state.tab == Tab::Mine && !syncing.is_empty() {
-        format!(" PR {count} 件 ({} を同期中…) ", syncing.join(" "))
+        format!(" {counts} ({} を同期中…) ", syncing.join(" "))
     } else {
-        format!(" PR {count} 件 ")
+        format!(" {counts} ")
     };
     let mut spans = vec![Span::raw(text)];
     if let Some(e) = &list.error {

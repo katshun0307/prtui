@@ -1,0 +1,9 @@
+---
+source: src/dump.rs
+assertion_line: 355
+expression: "linear_tab(&issues, &prs, &local())"
+---
+ENG-1	state=In Progress	priority=High	assignee=alice	prs=2	1h	ENG-1 のタイトル
+  └ #1	author=katshun	draft=false	reviewers=	local=最新	2d	ABC-1 土台を足す
+    └ #2	author=katshun	draft=true	reviewers=	local=差分あり	1d	土台の上に画面を足す
+ENG-2	state=In Progress	priority=No priority	assignee=-	prs=0	3d	ENG-2 のタイトル

@@ -56,6 +56,25 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
             Some(c) => fetched_list(&mut c.list, res),
             None => vec![],
         },
+        Event::FetchedLinear(i, res) => match state.linear.get_mut(i) {
+            Some(t) => {
+                t.list.loading = false;
+                match res {
+                    Ok((issues, prs)) => {
+                        t.list.fetched_at = Some(Utc::now());
+                        t.list.from_cache = false;
+                        t.list.error = None;
+                        t.list.replace_issues(issues, prs);
+                        vec![Effect::SaveCache]
+                    }
+                    Err(e) => {
+                        t.list.error = Some(format!("取得失敗: {e}"));
+                        vec![]
+                    }
+                }
+            }
+            None => vec![],
+        },
         Event::Reloaded(n, res) => {
             state.syncing.remove(&n);
             match *res {

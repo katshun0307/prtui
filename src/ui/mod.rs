@@ -77,6 +77,15 @@ pub(super) fn devin_style(s: &DevinSession) -> Style {
 
 /// ラベルの色の ●. 色が分からなければ DIM の ○
 pub(super) fn label_dot(l: &Label) -> Span<'static> {
+    hex_dot(&l.color)
+}
+
+/// `#rrggbb` か `rrggbb` の色の ●. Linear の issue の state にも使う. 読めなければ DIM の ○
+pub(super) fn hex_dot(color: &str) -> Span<'static> {
+    let l = Label {
+        color: color.to_string(),
+        ..Default::default()
+    };
     match l.rgb() {
         Some((r, g, b)) => Span::raw("● ").fg(Color::Rgb(r, g, b)),
         None => Span::raw("○ ").fg(DIM),
@@ -165,7 +174,7 @@ fn tab_spans(state: &AppState) -> Vec<Span<'static>> {
             " {} {} ({}) ",
             i + 1,
             state.tab_label(tab),
-            state.list_of(tab).prs.len()
+            state.list_of(tab).count()
         );
         if tab == state.tab {
             Span::raw(text).bold().reversed()
@@ -265,7 +274,17 @@ fn footer_line(state: &AppState) -> Line<'static> {
         ("r", "更新"),
         ("q", "終了"),
     ];
-    let keys = if state.tab.is_readonly() {
+    // Linear タブで PR の行を選んでいないとき (issue の行か, 空の一覧) は PR の操作は使えない
+    const ISSUE: &[(&str, &str)] = &[
+        ("c", "コピー"),
+        ("o", "issue を開く"),
+        ("t", "Draft のみ"),
+        ("r", "更新"),
+        ("q", "終了"),
+    ];
+    let keys = if state.list().issues.is_some() && state.selected().is_none() {
+        ISSUE
+    } else if state.tab.is_readonly() {
         REVIEW
     } else {
         MINE
@@ -303,6 +322,7 @@ mod tests {
     use crate::domain::copy::copy_items;
     use crate::domain::devin::DevinConfig;
     use crate::domain::diff::Diff;
+    use crate::domain::issue::{Issue, IssueState, LinearConfig, link_prs};
     use crate::domain::label::Label;
     use crate::domain::local::{LocalState, ReviewerSet, TabQuery};
     use crate::domain::merge::{MergeMethod, MergeSettings};
@@ -399,6 +419,8 @@ mod tests {
                 token: "t".into(),
                 org: "org-1".into(),
             }),
+            linear: None,
+            linear_tabs: vec![],
             approve_body: None,
             editor: None,
         }
@@ -543,6 +565,54 @@ mod tests {
         s
     }
 
+    /// Linear タブを 1 つ足し, issue 3 件を取得済みにした状態. ENG-1 に自分タブの #1 と, その上に積んだ #2 が紐づく
+    fn linear_state() -> AppState {
+        let mut local = local();
+        local.linear = Some(LinearConfig { token: "t".into() });
+        local.linear_tabs = vec![TabQuery {
+            name: "自分の issue".into(),
+            query: "assignee:me is:open".into(),
+        }];
+        let mut s = AppState::new(PathBuf::from("/src/r"), "o/r".into(), local);
+        s.mine.replace(mine_prs());
+        let url = |n| format!("https://github.com/o/r/pull/{n}");
+        let mut eng1 = Issue {
+            priority: 2,
+            priority_label: "High".into(),
+            assignee: Some("alice".into()),
+            branch_name: "eng-1-土台".into(),
+            labels: vec![Label {
+                name: "Feature".into(),
+                color: "#bb87fc".into(),
+                ..Default::default()
+            }],
+            updated_at: days_ago(0) - Duration::hours(3),
+            ..Issue::fixture("ENG-1", &[&url(1), &url(2), &url(99)])
+        };
+        eng1.title = "土台と画面を作る".into();
+        let mut eng2 = Issue {
+            priority: 1,
+            priority_label: "Urgent".into(),
+            project: Some("Q4".into()),
+            updated_at: days_ago(1),
+            ..Issue::fixture("ENG-12", &[])
+        };
+        eng2.state = IssueState {
+            name: "Todo".into(),
+            kind: "unstarted".into(),
+            color: "#e2e2e2".into(),
+        };
+        eng2.title = "まだ PR の無い issue".into();
+        let mut issues = vec![eng1, eng2];
+        let prs: Vec<Pr> = mine_prs().into_iter().filter(|p| p.number <= 2).collect();
+        link_prs(&mut issues, &prs, "o/r");
+        s.linear[0].list.replace_issues(issues, prs);
+        s.linear[0].list.fetched_at =
+            Some(Utc::now() - Duration::minutes(1) - Duration::seconds(20));
+        s.tab = Tab::Linear(0);
+        s
+    }
+
     fn terminal(state: &mut AppState) -> Terminal<TestBackend> {
         let mut term = Terminal::new(TestBackend::new(160, 30)).unwrap();
         term.draw(|f| draw(f, state)).unwrap();
@@ -651,6 +721,22 @@ mod tests {
         let term = terminal(&mut s);
         insta::assert_snapshot!(screen(&term));
         insta::assert_snapshot!("custom_tab_styles", styles(&term));
+    }
+
+    #[test]
+    fn linear_tab() {
+        let mut s = linear_state();
+        let term = terminal(&mut s);
+        insta::assert_snapshot!(screen(&term));
+        insta::assert_snapshot!("linear_tab_styles", styles(&term));
+    }
+
+    /// PR の行を選ぶと詳細欄とフッターが PR のものになる
+    #[test]
+    fn linear_tab_pr_row() {
+        let mut s = linear_state();
+        s.linear[0].list.table.select(Some(2));
+        insta::assert_snapshot!(screen(&terminal(&mut s)));
     }
 
     #[test]

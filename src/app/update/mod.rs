@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::event::Effect;
 use super::state::{AppState, Screen};
-use crate::domain::copy::copy_items;
+use crate::domain::copy::{copy_items, issue_copy_items};
 use crate::domain::devin::review_url;
 use crate::domain::linear::{issue_url, linear_issue_key};
 use crate::domain::op::PrOp;
@@ -44,6 +44,17 @@ pub fn refresh(state: &mut AppState) -> Vec<Effect> {
         if !c.list.loading {
             c.list.loading = true;
             effects.push(Effect::FetchCustom(i));
+        }
+    }
+    let has_token = state.local.linear.is_some();
+    for (i, t) in state.linear.iter_mut().enumerate() {
+        if !has_token {
+            t.list.error = Some(
+                "Linear の API key が未設定. git config prtui.linear-token <key> を設定する".into(),
+            );
+        } else if !t.list.loading {
+            t.list.loading = true;
+            effects.push(Effect::FetchLinear(i));
         }
     }
     if state.local.devin.is_some() && !state.sessions_loading {
@@ -125,6 +136,9 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         ));
         return vec![];
     }
+    if let Some(effects) = issue_key(state, key) {
+        return effects;
+    }
     match key.code {
         // Esc は画面を戻るキーなので, 戻りすぎて終わらないよう一覧では何もしない
         KeyCode::Char('q') => vec![Effect::Quit],
@@ -157,7 +171,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         }
         KeyCode::Char('G') | KeyCode::End => {
             let list = state.list_mut();
-            let len = list.visible().len();
+            let len = list.rows().len();
             list.table.select(Some(len.saturating_sub(1)));
             vec![]
         }
@@ -208,6 +222,25 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             .into_iter()
             .collect(),
         _ => vec![],
+    }
+}
+
+/// Linear タブで issue の行を選んでいるときのキー. `o` と `l` で issue を開き, `c` で issue の値を
+/// コピーする. PR を対象にするキーは何もせずに案内を出す. 一覧の共通のキー (移動, タブ, 更新など) は None を返して任せる
+fn issue_key(state: &mut AppState, key: KeyEvent) -> Option<Vec<Effect>> {
+    let issue = state.selected_issue()?;
+    match key.code {
+        KeyCode::Char('o' | 'l') => Some(vec![Effect::OpenUrl(issue.url.clone())]),
+        KeyCode::Char('c') => {
+            let items = issue_copy_items(issue);
+            state.push(items);
+            Some(vec![])
+        }
+        KeyCode::Enter | KeyCode::Char('p' | 'd' | 'v' | 'V' | 'L') => {
+            state.error("issue の行では使えない. j/k で下の PR の行を選ぶ".into());
+            Some(vec![])
+        }
+        _ => None,
     }
 }
 
@@ -394,6 +427,30 @@ mod test_util {
         s
     }
 
+    /// Linear タブを 1 つ持ち, ENG-1 に #1 と #2, ENG-2 に PR が無い状態. Linear タブを選んである
+    pub(super) fn linear_state() -> AppState {
+        use crate::domain::issue::{Issue, LinearConfig, link_prs};
+        let local = LocalState {
+            linear: Some(LinearConfig { token: "t".into() }),
+            linear_tabs: vec![TabQuery {
+                name: "issue".into(),
+                query: "assignee:me".into(),
+            }],
+            ..Default::default()
+        };
+        let mut s = AppState::new(PathBuf::from("/tmp"), "o/r".into(), local);
+        let url = |n| format!("https://github.com/o/r/pull/{n}");
+        let mut issues = vec![
+            Issue::fixture("ENG-1", &[&url(1), &url(2)]),
+            Issue::fixture("ENG-2", &[]),
+        ];
+        let prs = vec![pr(1), pr(2)];
+        link_prs(&mut issues, &prs, "o/r");
+        s.linear[0].list.replace_issues(issues, prs);
+        s.tab = crate::app::state::Tab::Linear(0);
+        s
+    }
+
     pub(super) fn devin_state(prs: Vec<Pr>) -> AppState {
         let mut s = state(prs);
         s.local.devin = Some(DevinConfig {
@@ -433,7 +490,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::test_util::{
-        code, custom_state, devin_state, key, message, pr, review_state, state,
+        code, custom_state, devin_state, key, linear_state, message, pr, review_state, state,
     };
     use super::{AUTO_REFRESH, handle_event, handle_key, refresh, tick};
     use crate::app::event::{Effect, Event};
@@ -751,6 +808,108 @@ mod tests {
                 "https://app.devin.ai/review/o/r/pull/20".into()
             )]
         );
+    }
+
+    /// 行は ENG-1, #1, #2, ENG-2 の順. j/k は issue と PR の行をまたいで動く
+    #[test]
+    fn linear_rows_and_selection() {
+        let mut s = linear_state();
+        assert_eq!(s.list().rows().len(), 4);
+        assert_eq!(
+            s.selected_issue().map(|i| i.identifier.as_str()),
+            Some("ENG-1")
+        );
+        assert!(s.selected().is_none());
+        handle_key(&mut s, key('j'));
+        assert_eq!(s.selected().map(|p| p.number), Some(1));
+        handle_key(&mut s, key('G'));
+        assert_eq!(
+            s.selected_issue().map(|i| i.identifier.as_str()),
+            Some("ENG-2")
+        );
+        handle_key(&mut s, key('j'));
+        assert_eq!(
+            s.selected_issue().map(|i| i.identifier.as_str()),
+            Some("ENG-1")
+        );
+        // Draft のみにすると PR の行だけが消え, issue の行は残る
+        s.linear[0].list.prs[1].is_draft = true;
+        handle_key(&mut s, key('t'));
+        let n: Vec<String> = s
+            .list()
+            .rows()
+            .iter()
+            .map(|r| match r {
+                crate::app::ListRow::Issue(i) => i.identifier.clone(),
+                crate::app::ListRow::Pr { pr, .. } => format!("#{}", pr.number),
+            })
+            .collect();
+        assert_eq!(n, vec!["ENG-1", "#2", "ENG-2"]);
+        assert_eq!(s.list().count(), 2);
+    }
+
+    #[test]
+    fn linear_issue_row_keys() {
+        let mut s = linear_state();
+        assert_eq!(
+            handle_key(&mut s, key('o')),
+            vec![Effect::OpenUrl("https://linear.app/ws/issue/ENG-1".into())]
+        );
+        assert_eq!(
+            handle_key(&mut s, key('l')),
+            vec![Effect::OpenUrl("https://linear.app/ws/issue/ENG-1".into())]
+        );
+        for k in [
+            code(KeyCode::Enter),
+            key('p'),
+            key('d'),
+            key('v'),
+            key('V'),
+            key('L'),
+        ] {
+            assert!(handle_key(&mut s, k).is_empty(), "{k:?}");
+            assert!(message(&s).1, "{k:?}");
+        }
+        // PR を変える操作はタブとして使えない
+        assert!(handle_key(&mut s, key('u')).is_empty());
+        assert_eq!(message(&s), ("u はissueタブでは使えない", true));
+        handle_key(&mut s, key('c'));
+        assert!(
+            matches!(s.top(), Some(Screen::Copy(items)) if items[0].value.as_deref() == Ok("ENG-1"))
+        );
+    }
+
+    #[test]
+    fn linear_pr_row_keys_act_on_the_pr() {
+        let mut s = linear_state();
+        handle_key(&mut s, key('j'));
+        assert_eq!(handle_key(&mut s, key('o')), vec![Effect::ViewWeb(1)]);
+        assert_eq!(
+            handle_key(&mut s, code(KeyCode::Enter)),
+            vec![Effect::Checkout {
+                number: 1,
+                force: false
+            }]
+        );
+    }
+
+    #[test]
+    fn fetched_linear_keeps_selected_row() {
+        use crate::domain::issue::Issue;
+        let mut s = linear_state();
+        handle_key(&mut s, key('j'));
+        handle_key(&mut s, key('j'));
+        assert_eq!(s.selected().map(|p| p.number), Some(2));
+        s.linear[0].list.loading = true;
+        // 新しい issue が先頭に入っても #2 を選んだまま
+        let mut issues = s.linear[0].list.issues.clone().unwrap();
+        issues.insert(0, Issue::fixture("ENG-9", &[]));
+        let prs = s.linear[0].list.prs.clone();
+        let effects = handle_event(&mut s, Event::FetchedLinear(0, Ok((issues, prs))));
+        assert_eq!(effects, vec![Effect::SaveCache]);
+        assert_eq!(s.selected().map(|p| p.number), Some(2));
+        let list = &s.linear[0].list;
+        assert!(!list.loading && list.fetched_at.is_some() && !list.from_cache);
     }
 
     #[test]

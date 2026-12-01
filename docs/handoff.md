@@ -70,6 +70,15 @@
   - 並び: 更新日時の降順 (`arrange_flat`). 他人の PR が混ざるので stack はまとめない
   - 切り替え: `Tab` / `Shift-Tab` で順に回し (端で反対の端に回る), `1`〜`9` で直接選ぶ. 10 個目以降は `Tab` でだけ選べる. タブ欄はヘッダの下の独立した行に出す (ヘッダの 1 行目に並べるとブランチ名が長いときに 3 つ目以降が画面外に切れたため)
   - 操作: レビュータブと同じ (ユーザーの指定). `u` / `O` / `DD` / `XX` / `R` / `a` / `M` は無効にし `<key> は<名前>タブでは使えない` を出す. `V` (Devin Review) は使える
+- Linear タブ: git config `prtui.linear-tab` に書いた絞り込みで Linear の issue を並べ, issue に紐づく PR を stacked PR と同じ見た目で字下げして issue の下に並べる (2026-12-01 追加. ユーザーの指定は「Linear の issue 一覧を閲覧できるタブを作れる. 絞り込み条件を指定できる. issue に紐づく PR を stacked PR のように字下げして出す」の 3 点で, 他は実装時に決めた)
+  - 設定: `git config --add prtui.linear-tab '<名前>=<絞り込み>'` で 1 タブずつ足す. 書き方と分け方は `prtui.tab` と同じ (`domain/local.rs` の `parse_tabs` を共有). 追加のタブの後ろに並べる. API key は `prtui.linear-token` (personal API key. `domain/issue.rs` の `LinearConfig` は Debug で伏せる). 未設定なら Linear タブを取りに行かず, 一覧のタイトルに設定を促すエラーを出す
+  - 絞り込み: Linear API には GitHub の検索クエリのような文字列の構文が無く, `IssueFilter` の JSON を渡す. JSON を git config に手で書くのは長いので, 空白区切りの `key:value` の小さな構文を作り (`domain/issue.rs` の `parse_filter`), `infra/linear/mod.rs` の `filter_json` で `IssueFilter` に変える. 条件同士は and, 1 つの条件のカンマ区切りの値は or. キーは assignee, creator, team, state (名前か種類), label, project, cycle, priority, is (open / closed) と, `key:` の無い語 (タイトルの部分一致). 文字列の比較は `eqIgnoreCase`. 否定は入れていない (`IssueFilter` に `not` が無く, 条件ごとに別の比較子が要るため). 代わりに `{` で始まる値は JSON としてそのまま渡す. 既定で `is:open` は付けない (完了した issue の一覧も作れるようにするため). 解釈の失敗は取得のときにタブのエラーに出す
+  - 取得: `issues(filter:, first:100, orderBy:updatedAt)` を curl で `https://api.linear.app/graphql` に POST する (`infra/linear/issues.graphql`). token は Devin と同じく argv に載せず `--config -` で stdin から渡す. personal API key なので `Authorization` に `Bearer` を付けない. attachment は `url` が `https://github.com/<repo>/pull/` で始まるもの (大文字小文字は無視) だけを 100 件まで取る. Linear の公開 schema を `infra/linear/schema.graphql` に置き (`task schema` で GitHub と一緒に取り直す), クエリと `filter_json` の出力をテストで検証する. 取るタイミングは他のタブと同じ (起動時, 5 分ごと, `r`). キャッシュは同じファイルの `linear` に絞り込みと一緒に入れ, 起動時は絞り込みが今の設定と一致するタブだけ戻す
+  - issue と PR の紐づけ: issue の attachment の PR の URL を使う (Linear の GitHub 連携が付ける. SCR-516 で `https://github.com/<owner>/<repo>/pull/<n>` の形を確認した). ブランチ名やタイトルの issue キーからは探さない. 1 つの issue に merge 済みの PR が何十件も付くことがあるので, GitHub には 2 段で聞く (`infra/gh.rs` の `fetch_open_prs`). 先に番号ごとの alias (`p<番号>: pullRequest(number:)`) で `number state` だけを 100 件ずつ取り, open のものだけを一覧の fragment で 20 件ずつ取り直す. クエリは番号を本文に埋めて組み立てる (`infra/graphql/query.rs` の `query_numbers`). URL の番号が PR でない (消された, issue だった) と GitHub は NOT_FOUND の errors と null を返し, gh は data を stdout に出して非 0 で終わる. errors がすべて NOT_FOUND なら stdout の data を使う (`only_not_found`. 1 件の壊れた URL でタブ全体を落とさないため). open の PR は issue ごとに `arrange` で並べ, stack の段を `LinkedPr::depth` に入れる (`domain/issue.rs` の `link_prs`). 同じ PR が 2 つの issue に付いていれば両方の下に出す
+  - 一覧: `PrList` に `issues: Option<Vec<Issue>>` を足し, Linear タブだけ Some にした. 行は `PrList::rows` が作る `ListRow` (issue か, 字下げの段を持つ PR) で, 選択位置, 移動, 選択の保持 (issue キーか PR 番号) は行で数える. `selected()` は PR の行でだけ Some を返すので, PR を対象にする既存のキーは PR の行でそのまま動く. 別の型の一覧を作らなかったのは, PR の行の操作と描画をすべて使い回すため
+  - 列: `# 状態 優先度 CI 未解決 差分 Reviewer 担当 Local Devin 更新 タイトル`. issue の行は # に issue キー (bold), 状態に Linear の state の名前と state の色の ●, 優先度, 担当に assignee, 更新, タイトル (bold) を出し, 他は空にする. PR の行は追加のタブと同じ値で, 担当に author を出し, タイトルを `└` で字下げする (issue の直下が 0 段. 自分タブの stack の 2 段目と同じ書き方). main と Assignee は列の幅を空けるために外した. 優先度の色は Urgent が red bold, High が yellow, Low が DIM
+  - 操作: タブとしては追加のタブと同じで, `u` / `O` / `DD` / `XX` / `R` / `a` / `M` は使えない. issue の行では `o` と `l` で issue を開き, `c` で issue のキー, タイトル, URL, ブランチ名, Markdown リンクをコピーする. PR を対象にするキー (`Enter`, `p`, `d`, `v`, `V`, `L`) は何もせず案内を出す. `t` は PR の行だけを Draft に絞り, issue の行は残す. フッターは PR の行を選んでいないとき issue の行用のキーだけを出す. 詳細欄は issue の行なら state, 優先度, assignee, project, ブランチ名, ラベル, 紐づく open PR の番号, URL を出す
+  - `--dump`: `# <名前> (Linear): <絞り込み>` の後に issue を 1 行ずつ, 紐づく PR をその下に字下げして出す
   - 列: `# 状態 CI 未解決 main 差分 Reviewer Author Assignee Local Devin 更新 タイトル`. マージの判断に使うことが多いので main を出し, 自分と他人の PR が混ざるので Author と Assignee を出す (Assignee はユーザーの指定). Assignee は先頭の 1 人と `+n` (DIM). Stack は stack をまとめないので, レビュータブの自分と依頼はこのクエリで取らないので出さない. ラベルは絞り込みに使うことが多く重複するので一覧には出さない (詳細欄の `labels:` にはある). Review 列は無い (下の「一覧の列」を参照)
 - 実装: Rust (edition 2024), ratatui 0.30 (crossterm は `ratatui::crossterm` の re-export を使う), serde, anyhow, chrono. GitHub と git は `gh` と `git` コマンドを `std::process::Command` で呼ぶ. 非同期 runtime は使わず, 時間のかかる処理はスレッド + mpsc で UI をブロックしない. dev-dependencies は insta (描画と `--dump` の snapshot), pretty_assertions, tempfile, apollo-compiler (クエリを schema に照らして検証)
 
@@ -80,15 +89,16 @@
 | ファイル | 役割 |
 |---|---|
 | `src/main.rs` | 引数処理 (`-C`, `--dump`), 端末初期化, イベントループ, 外部コマンド実行時の TUI 一時停止 |
-| `src/dump.rs` | `--dump` のテキスト出力. 取得は `run`, 文字列の組み立ては純粋関数 (`header`, `mine`, `review`, `custom`) で, snapshot は `src/snapshots/` |
-| `src/domain/` | 純粋な型と関数. `conversation.rs` (PR ビューの `Conversation`, `Entry`, `Verdict`, `ReviewAction`, 本文の整形 `tidy_body`, 説明の編集の `editable_body` と `same_body`), `diff.rs` (PR ビューの diff `Diff`, 描画する行の並び `rows`, ファイルの移動 `jump_file`), `pr.rs` (`Pr`, `MyReview`), `stack.rs` (`arrange`, `arrange_flat`, `group_stacks`), `review.rs` (`review_targets`, `reviewer_choices`, `arrange_reviews`), `linear.rs` (issue キーと review URL の抽出), `markdown.rs` (PR ビューの本文の記法を区間に分ける `highlight`), `copy.rs` (`copy_items`), `local.rs` (`LocalState`, `parse_reviewers`, `ReviewerSet`, `parse_reviewer_sets`, `TabQuery`, `parse_tabs`), `op.rs` (`PrOp`), `label.rs` (`Label`, `label_choices`, `label_diff`), `devin.rs` (Devin の型と `session_for`, `review_url`), `cache.rs` (キャッシュの型 `Cache`, `CustomCache`) |
+| `src/dump.rs` | `--dump` のテキスト出力. 取得は `run`, 文字列の組み立ては純粋関数 (`header`, `mine`, `review`, `custom`, `linear_tab`) で, snapshot は `src/snapshots/` |
+| `src/domain/` | 純粋な型と関数. `conversation.rs` (PR ビューの `Conversation`, `Entry`, `Verdict`, `ReviewAction`, 本文の整形 `tidy_body`, 説明の編集の `editable_body` と `same_body`), `diff.rs` (PR ビューの diff `Diff`, 描画する行の並び `rows`, ファイルの移動 `jump_file`), `pr.rs` (`Pr`, `MyReview`), `stack.rs` (`arrange`, `arrange_flat`, `group_stacks`), `review.rs` (`review_targets`, `reviewer_choices`, `arrange_reviews`), `linear.rs` (issue キーと review URL の抽出), `markdown.rs` (PR ビューの本文の記法を区間に分ける `highlight`), `copy.rs` (`copy_items`), `local.rs` (`LocalState`, `parse_reviewers`, `ReviewerSet`, `parse_reviewer_sets`, `TabQuery`, `parse_tabs`), `op.rs` (`PrOp`), `label.rs` (`Label`, `label_choices`, `label_diff`), `devin.rs` (Devin の型と `session_for`, `review_url`), `issue.rs` (Linear タブの `Issue`, `LinearConfig`, 絞り込みの `parse_filter`, PR の URL から番号を取る `pr_number`, issue に PR を紐づける `link_prs`), `cache.rs` (キャッシュの型 `Cache`, `CustomCache`, `LinearCache`) |
 | `src/infra/process.rs` | コマンド実行ヘルパ `run`, `open_url` |
 | `src/infra/git.rs` | メイン worktree の解決 `main_worktree`, `read_local_state` (現在ブランチ, dirty, refs/heads の oid, git config) |
-| `src/infra/gh.rs` | gh コマンド. 全件取得 `fetch_prs`, レビュータブの `fetch_reviews`, 追加のタブの `fetch_custom`, 1 件取得 `fetch_pr`, PR ビューの `fetch_conversation`, `fetch_diff`, `submit_review`, `edit_body`, `update_branch`, `checkout`, `change_state`, `request_reviews`, `fetch_labels`, `edit_labels`, `view_web`, `linear_review_url`. 引数の組み立ては `*_args` の純粋関数にしてテストする |
+| `src/infra/gh.rs` | gh コマンド. 全件取得 `fetch_prs`, レビュータブの `fetch_reviews`, 追加のタブの `fetch_custom`, Linear タブの issue に紐づく open PR の `fetch_open_prs`, 1 件取得 `fetch_pr`, PR ビューの `fetch_conversation`, `fetch_diff`, `submit_review`, `edit_body`, `update_branch`, `checkout`, `change_state`, `request_reviews`, `fetch_labels`, `edit_labels`, `view_web`, `linear_review_url`. 引数の組み立ては `*_args` の純粋関数にしてテストする |
 | `src/infra/graphql/` | `*.graphql` (クエリと fragment の本文), `schema.graphql` (GitHub の公開 schema. `task schema` で取り直す), `query.rs` (`.graphql` を `include_str!` して送る文書を組み立てる. schema に照らす検証テストもここ), `raw.rs` (`Raw*` 型), `mod.rs` (`Pr` への変換と JSON の解析 `parse_search` / `parse_review` / `parse_custom` / `parse_one`) |
+| `src/infra/linear/` | Linear の GraphQL API を curl で呼ぶ `fetch_issues`, 絞り込みを `IssueFilter` の JSON にする `filter_json`, 応答の解析 `parse_issues`. `issues.graphql` (クエリ) と `schema.graphql` (Linear の公開 schema. `task schema` で取り直す) |
 | `src/infra/devin.rs` | Devin API v3 (`fetch_sessions`, `fetch_messages`, `send_message`) を curl で呼ぶ. JSON の解析 `parse_*` |
 | `src/infra/cache.rs` | PR 一覧と Devin session 一覧のディスクキャッシュの置き場所と読み書き |
-| `src/app/state.rs` | 全状態 `AppState`, タブ `Tab` とタブごとの一覧 `PrList`, 追加のタブ `CustomTab`, 一覧の上に開く画面 `Screen` とその積み `screens`, 会話ビューの `ChatView`, ラベル選択画面の `LabelMenu`, review 依頼の選択画面の `ReviewerMenu`, マージの確認画面の `MergeMenu`, PR ビューの `PrView` |
+| `src/app/state.rs` | 全状態 `AppState`, タブ `Tab` とタブごとの一覧 `PrList`, 追加のタブ `CustomTab`, Linear タブ `LinearTab` と一覧の行 `ListRow`, 一覧の上に開く画面 `Screen` とその積み `screens`, 会話ビューの `ChatView`, ラベル選択画面の `LabelMenu`, review 依頼の選択画面の `ReviewerMenu`, マージの確認画面の `MergeMenu`, PR ビューの `PrView` |
 | `src/app/event.rs` | `Event` (スレッドの結果), `Effect` (副作用の要求), `Action` (main への指示), `WatchUntil` |
 | `src/app/update/` | キー操作, イベント処理, 時間の遷移 (`tick`). `AppState` を更新して `Vec<Effect>` を返す純粋関数. `mod.rs` (`refresh`, `tick`, `handle_key` と一覧の操作), `event.rs` (`handle_event`), `chat.rs` (会話ビューのキー), `pr_view.rs` (PR ビューのキー, ページの切り替え, レビューの送信, 説明の編集), `label.rs` (ラベル選択画面のキー), `reviewer.rs` (review 依頼の選択画面のキー), `picker.rs` (2 つの選択画面で共通の絞り込みとカーソル移動) |
 | `src/app/ports.rs` | runtime が外とやりとりする trait (`Github`, `Git`, `Devin`, `CacheStore`, `Desktop`) とその束 `Ports`, 待ち時間の `RuntimeConfig`. テスト用の fake もここ |
@@ -179,6 +189,7 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 
 - 2026-11-06: `RR` を review 依頼の選択画面 (`R`) にし, 名前つきの組 (`prtui.reviewer-set`) と, コメントだけした人への再依頼を足した (ユーザーの指定). `PrOp::Review` を外して `Effect::RequestReviews` / `Event::RequestedReviews` に分けた. clippy 0 件, fmt 通過, `cargo test` 202 件通過. 描画は snapshot `reviewer_menu` で固定した
 - 2026-11-13: 一覧の上の画面を `screens` の積みにした. clippy 0 件, fmt 通過, `cargo test` 268 件通過 (snapshot は変更なし). 仕上げに subagent に差分を評価させ, `take_*` を一番上だけ閉じる `pop_*` に, フッターの案内を一番上の画面の `match` に, イベントの画面の引き方を `pr_view_for` / `chat_for` に揃え, 全画面の画面の上のポップアップでは一覧の確認を見ないようにした. 検証用 repo の tmux で `p` → `d` → `Esc` で説明とコメントのページ, もう一度 `Esc` で一覧, 一覧の `Esc` で終わらないこと, `a` のラベル選択画面が一覧の上に出て `Esc` で閉じること, `q` で終わることを確認
+- 2026-12-01: Linear タブ (`prtui.linear-tab`) を足した. clippy 0 件, fmt 通過, `cargo test` 303 件通過. Linear のクエリと, 絞り込みの全キーから作った `IssueFilter` を Linear の公開 schema に照らして検証した. GitHub 側の `fetch_open_prs` は feedforce/omni-hub で SCR-516 の attachment にあった 15 件と存在しない番号 1 件で一時テストを実行し, NOT_FOUND を飛ばして open の 2 件 (#8432, #8734) だけが一覧の fragment で返ることを確認した. この repo の tmux で `GIT_CONFIG_COUNT` の環境変数から Linear タブを足し, タブ欄の `3 自分の issue (0)` と, token が無いときの一覧のタイトルのエラーを確認した. issue と PR を並べた画面は snapshot (`linear_tab`, `linear_tab_pr_row`) で固定した
 
 ## 未確認
 
@@ -208,6 +219,8 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 
 - `Enter` でのチェックアウト, `u` での main 取り込み (y を押した先), `d` (diff), `o` (ブラウザ) は実際には実行していない. 最初に手元で試す
 - `l` は実際にブラウザを開いて確認していない (issue キー抽出は `cargo test` の単体テストで確認済み)
+- Linear API を実際に叩くこと. 手元に personal API key が無いので, 認証ヘッダ (`Authorization: <key>`), 応答の形, `--fail-with-body` の失敗時の本文は schema と Linear の文書に照らしただけで, 実際の応答では試していない. 確かめる方法は `git config prtui.linear-token <key>` と `prtui.linear-tab` を設定して `--dump` の `# <名前> (Linear)` 節を見ることである
+- Linear タブの `state:` の種類の指定 (`state:started`) と名前の指定が実データで期待どおりに当たること. 同じく実際の API で確かめていない
 
 ## 気付いている課題
 
@@ -222,3 +235,6 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 - PR ビューは markdown を描画せず, 記法に色を付けるだけ (表, リンク, `<details>` などの HTML は文字のまま出る. タグは DIM). bot のコメントは HTML が多く読みにくい. 記法の判定は手書きの近似で, 入れ子, 参照形式のリンク (`[a][1]`), 字下げのコードブロック, setext の見出しは見分けない
 - PR ビューの書き込みは種類ごとに新しい側の 100 件まで. 超えた分は件数だけ出すので `o` でブラウザで見る
 - 詳細欄は高さ 10 で固定. CI の失敗と実行中の行と devin 行が全部出ると URL の行が欄からはみ出ることがある
+- Linear タブは issue を 100 件, 1 つの issue の attachment を 100 件までしか取らない. 超えた分は出ず, 切れたことも出さない
+- Linear タブの PR は attachment から取るので, Linear の GitHub 連携が付けていない PR (issue キーを含まないブランチ名で作り, 手でも紐づけていない PR) は出ない
+- 自分タブで操作した PR の取り直しは Linear タブの PR を差し替えない. 同じ PR が Linear タブにあれば次の全件取得まで古いまま

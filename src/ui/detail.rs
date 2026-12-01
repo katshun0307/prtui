@@ -2,14 +2,16 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use super::{DIM, devin_style, label_dot};
+use super::{DIM, devin_style, hex_dot, label_dot};
 use crate::app::AppState;
 use crate::domain::devin::DevinSession;
+use crate::domain::issue::Issue;
+use crate::domain::label::Label;
 use crate::domain::pr::{CheckState, Pr, ReviewerState};
 
 /// 名前に空白を含むラベルがあるので, ラベルの間は 2 つ空ける
-fn label_spans(p: &Pr) -> Vec<Span<'static>> {
-    p.labels
+fn label_spans(labels: &[Label]) -> Vec<Span<'static>> {
+    labels
         .iter()
         .flat_map(|l| {
             [
@@ -26,8 +28,16 @@ pub(super) fn detail_view(state: &AppState) -> Paragraph<'static> {
         .borders(Borders::TOP)
         .border_style(Style::new().fg(DIM))
         .title(" 詳細 ");
+    if let Some(i) = state.selected_issue() {
+        return issue_detail(i).block(block);
+    }
     let Some(p) = state.selected() else {
-        return Paragraph::new(Span::raw("PR がない").fg(DIM)).block(block);
+        let empty = if state.list().issues.is_some() {
+            "issue がない"
+        } else {
+            "PR がない"
+        };
+        return Paragraph::new(Span::raw(empty).fg(DIM)).block(block);
     };
     let mut lines = vec![
         Line::from(vec![
@@ -55,7 +65,7 @@ pub(super) fn detail_view(state: &AppState) -> Paragraph<'static> {
                 Span::raw("  labels:").fg(DIM),
             ]
             .into_iter()
-            .chain(label_spans(p))
+            .chain(label_spans(&p.labels))
             .collect::<Vec<_>>(),
         ),
         Line::from(reviewer_spans(p)),
@@ -87,6 +97,51 @@ pub(super) fn detail_view(state: &AppState) -> Paragraph<'static> {
     }
     lines.push(Line::from(Span::raw(p.url.clone()).fg(DIM).underlined()));
     Paragraph::new(lines).block(block).wrap(Wrap { trim: true })
+}
+
+/// Linear タブの issue の行の詳細. 紐づく PR は一覧で issue の下に並ぶので件数だけ出す
+fn issue_detail(i: &Issue) -> Paragraph<'static> {
+    let prs = if i.linked.is_empty() {
+        Span::raw("open の PR なし").fg(DIM)
+    } else {
+        Span::raw(
+            i.linked
+                .iter()
+                .map(|l| format!("#{}", l.number))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::raw(format!("{} ", i.identifier)).bold(),
+            Span::raw(i.title.clone()),
+        ]),
+        Line::from(vec![
+            Span::raw("state: ").fg(DIM),
+            hex_dot(&i.state.color),
+            Span::raw(i.state.name.clone()),
+            Span::raw("  priority: ").fg(DIM),
+            Span::raw(i.priority_label.clone()),
+            Span::raw("  assignee: ").fg(DIM),
+            Span::raw(i.assignee.clone().unwrap_or_else(|| "-".into())),
+            Span::raw("  project: ").fg(DIM),
+            Span::raw(i.project.clone().unwrap_or_else(|| "-".into())),
+        ]),
+        Line::from(
+            vec![
+                Span::raw("branch: ").fg(DIM),
+                Span::raw(i.branch_name.clone()).cyan(),
+                Span::raw("  labels:").fg(DIM),
+            ]
+            .into_iter()
+            .chain(label_spans(&i.labels))
+            .collect::<Vec<_>>(),
+        ),
+        Line::from(vec![Span::raw("PR: ").fg(DIM), prs]),
+        Line::from(Span::raw(i.url.clone()).fg(DIM).underlined()),
+    ];
+    Paragraph::new(lines).wrap(Wrap { trim: true })
 }
 
 /// `devin: <status> <url>`. status は一覧の Devin 列と同じ色

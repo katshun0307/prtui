@@ -14,7 +14,8 @@ use crate::domain::review::arrange_reviews;
 use crate::domain::stack::{arrange, arrange_flat};
 use crate::infra::graphql::{
     MUTATION_RESOLVE, MUTATION_UNRESOLVE, QUERY, QUERY_CONVERSATION, QUERY_CUSTOM, QUERY_ONE,
-    QUERY_REVIEW, parse_conversation, parse_custom, parse_one, parse_review, parse_search,
+    QUERY_REVIEW, only_not_found, parse_conversation, parse_custom, parse_numbered, parse_one,
+    parse_open_numbers, parse_review, parse_search, query_numbers,
 };
 use crate::infra::process::{run, run_with_stdin};
 
@@ -53,6 +54,57 @@ pub fn fetch_reviews(dir: &Path, repo: &str) -> Result<Vec<Pr>> {
 pub fn fetch_custom(dir: &Path, repo: &str, query: &str) -> Result<Vec<Pr>> {
     let out = gh(dir, &fetch_custom_args(repo, query))?;
     Ok(arrange_flat(parse_custom(&out)?))
+}
+
+/// 状態だけを取るクエリ 1 本に並べる PR の数
+const STATE_CHUNK: usize = 100;
+/// 一覧の fragment で取るクエリ 1 本に並べる PR の数. fragment は connection を多く含むので小さくする
+const FULL_CHUNK: usize = 20;
+
+/// Linear タブの issue に紐づく PR. numbers のうち open のものを番号の昇順で返す.
+/// merge 済みの PR が多いので, 先に状態だけを取り, open のものだけを一覧の fragment で取る
+pub fn fetch_open_prs(dir: &Path, repo: &str, numbers: &[u64]) -> Result<Vec<Pr>> {
+    let mut open = Vec::new();
+    for chunk in numbers.chunks(STATE_CHUNK) {
+        let out = gh_partial(dir, &numbered_args(repo, chunk, false)?)?;
+        open.extend(parse_open_numbers(&out)?);
+    }
+    let mut prs = Vec::new();
+    for chunk in open.chunks(FULL_CHUNK) {
+        let out = gh_partial(dir, &numbered_args(repo, chunk, true)?)?;
+        prs.extend(parse_numbered(&out)?);
+    }
+    Ok(prs)
+}
+
+/// 番号で並べた PR のクエリ. 番号はクエリの本文に埋める
+fn numbered_args(repo: &str, numbers: &[u64], full: bool) -> Result<Vec<String>> {
+    let (owner, name) = split_repo(repo)?;
+    Ok(vec![
+        "api".into(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={}", query_numbers(numbers, full)),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ])
+}
+
+/// gh api graphql を実行し, 失敗しても errors が NOT_FOUND だけなら stdout の応答を返す
+fn gh_partial(dir: &Path, args: &[String]) -> Result<String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_with_stdin(dir, "gh", &args, "")?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() || only_not_found(&stdout) {
+        return Ok(stdout);
+    }
+    bail!(
+        "gh {}: {}",
+        args.first().unwrap_or(&""),
+        String::from_utf8_lossy(&out.stderr).trim()
+    )
 }
 
 /// PR を 1 件だけ取り直す. open でなくなっていれば None.
