@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::claude::{ClaudeSession, LiveSession, encode_project_dir};
+use crate::domain::claude::{ClaudeSession, Links, LiveSession, encode_project_dir};
 use crate::infra::cache;
 
 /// `$CLAUDE_CONFIG_DIR`. 無ければ `~/.claude`
@@ -88,6 +88,34 @@ pub fn scan(dir: &Path, repo: &str) -> Result<Vec<ClaudeSession>> {
         let _ = write_atomic(p, &serde_json::to_vec(&index)?);
     }
     Ok(index.into_values().filter_map(|i| i.session).collect())
+}
+
+/// `$XDG_STATE_HOME/prtui/<owner>__<name>.claude.json`. XDG_STATE_HOME が無ければ `~/.local/state`.
+/// 手で付けた紐づけは作り直せないので, 読めなければ捨てるキャッシュとは別の場所に置く
+fn links_path(repo: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(
+        base.join("prtui")
+            .join(format!("{}.claude.json", repo.replace('/', "__"))),
+    )
+}
+
+/// 無ければ空. 壊れていればエラーにし, 呼び出し側が上書きしないようにする
+pub fn load_links(repo: &str) -> Result<Links> {
+    let p = links_path(repo).context("紐づけの置き場所が決まらない (HOME が未設定)")?;
+    match fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| p.display().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Links::default()),
+        Err(e) => Err(e).with_context(|| p.display().to_string()),
+    }
+}
+
+pub fn save_links(repo: &str, links: &Links) -> Result<()> {
+    let p = links_path(repo).context("紐づけの置き場所が決まらない (HOME が未設定)")?;
+    write_atomic(&p, &serde_json::to_vec_pretty(links)?)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

@@ -203,6 +203,8 @@ pub enum Effect {
     ScanClaude,
     /// 起動中の Claude Code のセッションをスレッドで読む
     FetchClaudeLive,
+    /// PR とセッションの紐づけを書く
+    SaveClaudeLinks,
 }
 
 /// watch を止める条件. 取り直した PR (open でなくなっていれば None) で判定する

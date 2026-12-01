@@ -48,6 +48,14 @@ impl App {
         if let Some(c) = cached {
             apply_cache(&mut state, c);
         }
+        match ports.claude.load_links() {
+            Ok(links) => state.claude.links = links,
+            Err(e) => {
+                let e = format!("Claude Code の紐づけを読めない: {e:#}");
+                state.error(e.clone());
+                state.claude.links_error = Some(e);
+            }
+        }
         Self {
             state,
             tx,
@@ -124,6 +132,12 @@ impl App {
                 Effect::SuspendIn { cmd, dir } => action = Action::Suspend { cmd, dir },
                 Effect::ScanClaude => self.spawn(|p| Event::ClaudeScanned(p.claude.scan())),
                 Effect::FetchClaudeLive => self.spawn(|p| Event::ClaudeLive(p.claude.live())),
+                Effect::SaveClaudeLinks => {
+                    if let Err(e) = self.ports.claude.save_links(&self.state.claude.links) {
+                        self.state
+                            .error(format!("Claude Code の紐づけの保存失敗: {e}"));
+                    }
+                }
                 Effect::Fetch => {
                     self.spawn(|p| Event::Fetched(p.gh.fetch_prs()));
                     self.reload_local();
@@ -529,6 +543,39 @@ mod tests {
         let mut calls = f.claude.calls.lock().unwrap().clone();
         calls.sort();
         assert_eq!(calls, ["live", "live", "scan", "scan"]);
+    }
+
+    /// 紐づけは起動時に読み, 変えたら書く. 読めなければ書かない
+    #[test]
+    fn claude_links_load_and_save() {
+        use crate::domain::claude::Links;
+        let f = Fakes::default();
+        let mut links = Links::default();
+        links.link("https://github.com/o/r/pull/1", "s1", Utc::now());
+        *f.claude.links.lock().unwrap() = Ok(links.clone());
+        let mut a = app(&f);
+        assert_eq!(a.state.claude.links, links);
+        a.state
+            .claude
+            .links
+            .unlink("https://github.com/o/r/pull/1", "s1");
+        a.perform(vec![Effect::SaveClaudeLinks]);
+        assert_eq!(
+            f.claude.links.lock().unwrap().clone().unwrap(),
+            a.state.claude.links
+        );
+
+        let f = Fakes::default();
+        *f.claude.links.lock().unwrap() = Err("expected value at line 1".into());
+        let a = app(&f);
+        assert_eq!(
+            message(&a.state),
+            (
+                "Claude Code の紐づけを読めない: expected value at line 1",
+                true
+            )
+        );
+        assert!(a.state.claude.links_error.is_some());
     }
 
     #[test]

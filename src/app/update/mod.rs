@@ -129,6 +129,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         Some(Screen::Reviewers(_)) => return reviewer::reviewer_key(state, key),
         Some(Screen::Merge(_)) => return merge::merge_key(state, key),
         Some(Screen::Claude(_)) => return claude::claude_key(state, key),
+        Some(Screen::ClaudeAttach(_)) => return claude::picker_key(state, key),
         None => {}
     }
     if state.tab.is_readonly()

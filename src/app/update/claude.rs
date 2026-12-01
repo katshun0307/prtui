@@ -3,7 +3,10 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::event::Effect;
-use crate::app::state::{AppState, ClaudeMenu, Screen};
+use chrono::Utc;
+
+use super::picker::{self, advance};
+use crate::app::state::{AppState, ClaudeMenu, ClaudePicker, Screen};
 use crate::domain::claude::ClaudeSession;
 
 /// 選択中の PR のセッションの選択画面を開く. どのタブでも開ける.
@@ -55,6 +58,8 @@ pub fn claude_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         return vec![];
     };
     menu.error = None;
+    // `x` の確認は次のキーで消す. 2 回目の `x` なら外す
+    let confirm = menu.confirm_unlink.take();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
@@ -70,9 +75,109 @@ pub fn claude_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
                 return vec![Effect::Copy(s.id.clone())];
             }
         }
+        KeyCode::Char('a') => {
+            if links_writable(state) {
+                let picker = ClaudePicker::new(state.claude_menu().expect("開いている"));
+                state.push(picker);
+            }
+        }
+        KeyCode::Char('x') => return unlink(state, confirm),
         _ => {}
     }
     vec![]
+}
+
+/// 紐づけのファイルが読めなかったときは, 空で上書きしないよう変更を止めてエラーを出す
+fn links_writable(state: &mut AppState) -> bool {
+    let Some(e) = state.claude.links_error.clone() else {
+        return true;
+    };
+    if let Some(m) = state.claude_menu_mut() {
+        m.error = Some(e);
+    }
+    false
+}
+
+/// 1 回目はカーソルのセッションを覚えて確認を出し, 同じセッションで 2 回目なら外す.
+/// 手動の紐づけを消し, 推定 (PR, branch) でも出ないよう除外に入れる
+fn unlink(state: &mut AppState, confirm: Option<String>) -> Vec<Effect> {
+    let Some(id) = chosen(state).map(|s| s.id.clone()) else {
+        return vec![];
+    };
+    if !links_writable(state) {
+        return vec![];
+    }
+    let Some(menu) = state.claude_menu_mut() else {
+        return vec![];
+    };
+    if confirm.as_deref() != Some(id.as_str()) {
+        menu.confirm_unlink = Some(id);
+        return vec![];
+    }
+    let url = menu.url.clone();
+    state.claude.links.unlink(&url, &id);
+    clamp(state);
+    vec![Effect::SaveClaudeLinks]
+}
+
+/// 紐づけるセッションの選択画面のキー. 文字は絞り込みに使う
+pub fn picker_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
+    let choices: Vec<String> = state
+        .claude_attach_choices()
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+    let Some(picker) = state.claude_picker_mut() else {
+        return vec![];
+    };
+    match key.code {
+        KeyCode::Esc => {
+            state.pop_claude_picker();
+        }
+        KeyCode::Tab => {
+            let cur = picker.list.selected().unwrap_or(0);
+            if let Some(id) = choices.get(cur) {
+                if let Some(i) = picker.chosen.iter().position(|c| c == id) {
+                    picker.chosen.remove(i);
+                } else {
+                    picker.chosen.push(id.clone());
+                }
+                advance(&mut picker.list, choices.len());
+            }
+        }
+        KeyCode::Enter => return attach(state, &choices),
+        _ => {
+            picker::picker_key(&mut picker.query, &mut picker.list, choices.len(), key);
+        }
+    }
+    vec![]
+}
+
+/// Tab で選んだセッションを紐づける. 何も選んでいなければカーソルのセッション. 閉じて下の選択画面に戻る
+fn attach(state: &mut AppState, choices: &[String]) -> Vec<Effect> {
+    let Some(picker) = state.pop_claude_picker() else {
+        return vec![];
+    };
+    let ids = if picker.chosen.is_empty() {
+        picker
+            .list
+            .selected()
+            .and_then(|i| choices.get(i))
+            .cloned()
+            .into_iter()
+            .collect()
+    } else {
+        picker.chosen
+    };
+    if ids.is_empty() {
+        return vec![];
+    }
+    let now = Utc::now();
+    for id in &ids {
+        state.claude.links.link(&picker.url, id, now);
+    }
+    clamp(state);
+    vec![Effect::SaveClaudeLinks]
 }
 
 /// 端を越えたら反対の端に回る
@@ -116,12 +221,15 @@ fn resume(state: &mut AppState) -> Vec<Effect> {
     vec![Effect::SuspendIn { cmd, dir }]
 }
 
-/// 選択画面のカーソルを, 読み直して減ったセッションの数に合わせる
+/// 2 つの選択画面のカーソルを, 読み直しや紐づけの変更で減ったセッションの数に合わせる
 pub fn clamp(state: &mut AppState) {
     let len = state.claude_choices().len();
     if let Some(m) = state.claude_menu_mut() {
-        let cur = m.list.selected().unwrap_or(0);
-        m.list.select(Some(cur.min(len.saturating_sub(1))));
+        picker::clamp(&mut m.list, len);
+    }
+    let len = state.claude_attach_choices().len();
+    if let Some(p) = state.claude_picker_mut() {
+        picker::clamp(&mut p.list, len);
     }
 }
 
@@ -261,5 +369,104 @@ mod tests {
             handle_event(&mut s, Event::ClaudeLive(Ok(vec![live("x", "/tmp/sub")]))),
             vec![Effect::ScanClaude]
         );
+    }
+
+    fn press(s: &mut AppState, code: KeyCode) -> Vec<Effect> {
+        handle_key(s, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn linked_ids(s: &AppState) -> Vec<(String, &'static str)> {
+        s.claude_choices()
+            .iter()
+            .map(|l| (l.session.id.clone(), l.source.label()))
+            .collect()
+    }
+
+    /// `x` は 2 回で外す. 推定の紐づけも除外に入れて出さなくなる. 他のキーを挟むと取りやめる
+    #[test]
+    fn unlink_needs_two_presses() {
+        let mut s = opened();
+        assert!(handle_key(&mut s, key('x')).is_empty());
+        assert_eq!(
+            s.claude_menu().unwrap().confirm_unlink.as_deref(),
+            Some("new")
+        );
+        handle_key(&mut s, key('j'));
+        assert!(s.claude_menu().unwrap().confirm_unlink.is_none());
+        handle_key(&mut s, key('k'));
+
+        handle_key(&mut s, key('x'));
+        assert_eq!(handle_key(&mut s, key('x')), vec![Effect::SaveClaudeLinks]);
+        assert_eq!(linked_ids(&s), [("old".to_string(), "branch")]);
+        assert!(s.claude.links.is_excluded("", "new"));
+    }
+
+    /// `a` で紐づいていないセッションを選んで紐づける. 何も選ばなければカーソルの項目
+    #[test]
+    fn attach_from_picker() {
+        let mut s = opened();
+        handle_key(&mut s, key('a'));
+        assert!(s.claude_picker().is_some());
+        let choices = |s: &AppState| -> Vec<String> {
+            s.claude_attach_choices()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        assert_eq!(choices(&s), ["other"]);
+        // 文字は絞り込みに使う
+        handle_key(&mut s, key('z'));
+        assert!(choices(&s).is_empty());
+        press(&mut s, KeyCode::Backspace);
+        assert_eq!(press(&mut s, KeyCode::Enter), vec![Effect::SaveClaudeLinks]);
+        assert!(s.claude_picker().is_none());
+        assert!(s.claude_menu().is_some());
+        assert_eq!(
+            linked_ids(&s),
+            [
+                ("other".to_string(), "手動"),
+                ("new".to_string(), "branch"),
+                ("old".to_string(), "branch")
+            ]
+        );
+        // 手動の紐づけは x で外せる
+        handle_key(&mut s, key('x'));
+        handle_key(&mut s, key('x'));
+        assert_eq!(linked_ids(&s).len(), 2);
+    }
+
+    #[test]
+    fn picker_tab_chooses_many_and_esc_returns() {
+        let mut s = opened();
+        s.claude.sessions.push(session("more", 4, "b3", "/tmp"));
+        handle_key(&mut s, key('a'));
+        press(&mut s, KeyCode::Tab);
+        press(&mut s, KeyCode::Tab);
+        assert_eq!(s.claude_picker().unwrap().chosen, ["more", "other"]);
+        press(&mut s, KeyCode::Enter);
+        assert_eq!(linked_ids(&s).len(), 4);
+
+        handle_key(&mut s, key('a'));
+        assert!(s.claude_attach_choices().is_empty());
+        assert!(press(&mut s, KeyCode::Enter).is_empty());
+        handle_key(&mut s, key('a'));
+        press(&mut s, KeyCode::Esc);
+        assert!(s.claude_picker().is_none() && s.claude_menu().is_some());
+    }
+
+    /// 紐づけのファイルが読めなかったときは, 上書きしないよう a と x を止める
+    #[test]
+    fn broken_links_file_blocks_changes() {
+        let mut s = opened();
+        s.claude.links_error = Some("壊れている".into());
+        handle_key(&mut s, key('a'));
+        assert!(s.claude_picker().is_none());
+        assert_eq!(
+            s.claude_menu().unwrap().error.as_deref(),
+            Some("壊れている")
+        );
+        handle_key(&mut s, key('x'));
+        assert!(handle_key(&mut s, key('x')).is_empty());
+        assert_eq!(linked_ids(&s).len(), 2);
     }
 }

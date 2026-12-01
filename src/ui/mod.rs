@@ -19,7 +19,7 @@ mod reviewer;
 mod table;
 
 use chat::draw_chat;
-use claude::draw_claude_menu;
+use claude::{draw_claude_menu, draw_claude_picker};
 use copy::draw_copy_menu;
 use detail::detail_view;
 use format::ago;
@@ -116,6 +116,7 @@ pub fn draw(f: &mut Frame, state: &mut AppState) {
             Screen::Reviewers(_) => draw_reviewer_menu(f, state, f.area()),
             Screen::Merge(_) => draw_merge_menu(f, state, f.area()),
             Screen::Claude(_) => draw_claude_menu(f, state, f.area()),
+            Screen::ClaudeAttach(_) => draw_claude_picker(f, state, f.area()),
             Screen::Chat(_) | Screen::PrView(_) => {}
         }
     }
@@ -227,8 +228,11 @@ fn footer_line(state: &AppState) -> Line<'static> {
             " 文字で絞り込み  ↑↓ 移動  Tab 依頼する相手を選ぶ (組はメンバー全員)  Enter 依頼 (選んでいなければカーソルの項目)  Esc 閉じる",
         ),
         Some(Screen::Claude(_)) => {
-            Some(" Enter 再開  j/k 移動  y セッション ID をコピー  Esc 閉じる")
+            Some(" Enter 再開  a 紐づける  xx 外す  y セッション ID をコピー  j/k 移動  Esc 閉じる")
         }
+        Some(Screen::ClaudeAttach(_)) => Some(
+            " 文字で絞り込み  ↑↓ 移動  Tab 紐づけるセッションを選ぶ  Enter 紐づける (選んでいなければカーソルの項目)  Esc 戻る",
+        ),
         Some(Screen::PrView(_) | Screen::Chat(_)) | None => None,
     };
     if let Some(hint) = hint {
@@ -308,7 +312,9 @@ mod tests {
 
     use super::*;
     use crate::app::Tab;
-    use crate::app::{ClaudeMenu, LabelMenu, MergeMenu, PrPage, PrView, ReviewerMenu};
+    use crate::app::{
+        ClaudeMenu, ClaudePicker, LabelMenu, MergeMenu, PrPage, PrView, ReviewerMenu,
+    };
     use crate::domain::claude::{ClaudeSession, LiveSession};
     use crate::domain::conversation::{Comment, Conversation, Entry, Verdict};
     use crate::domain::copy::copy_items;
@@ -867,6 +873,27 @@ mod tests {
             .map(String::from)
             .collect();
         insta::assert_snapshot!(col.join("\n"));
+    }
+
+    /// #1 の選択画面で手動で紐づけたセッションと `x` の確認を出し, その上に紐づけるセッションの選択画面を開く.
+    /// idle-2 を Tab で選んだ状態
+    #[test]
+    fn claude_picker() {
+        let mut s = claude_state();
+        s.claude
+            .links
+            .link("https://github.com/o/r/pull/1", "idle-2", Utc::now());
+        let pr1 = s.pr(1).unwrap().clone();
+        let mut menu = ClaudeMenu::new(&pr1);
+        menu.confirm_unlink = Some("idle-2".into());
+        s.push(menu);
+        let mut out = screen(&terminal(&mut s));
+        s.claude.links = Default::default();
+        let mut picker = ClaudePicker::new(s.claude_menu().unwrap());
+        picker.chosen = vec!["idle-2".into()];
+        s.push(picker);
+        out.push_str(&screen(&terminal(&mut s)));
+        insta::assert_snapshot!(out);
     }
 
     /// 紐づくセッションが無い PR では案内を出す

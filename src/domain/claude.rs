@@ -68,6 +68,8 @@ impl LiveSession {
 /// PR とセッションを紐づけた根拠. 強い順
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LinkSource {
+    /// prtui で紐づけた. 除外より強い
+    Manual,
     /// Claude Code がセッションに書いた PR の URL
     PrLink,
     /// セッション中に PR の head ブランチを checkout していた
@@ -77,8 +79,67 @@ pub enum LinkSource {
 impl LinkSource {
     pub fn label(self) -> &'static str {
         match self {
+            LinkSource::Manual => "手動",
             LinkSource::PrLink => "PR",
             LinkSource::Branch => "branch",
+        }
+    }
+}
+
+/// prtui が持つ PR とセッションの組. PR は番号ではなく URL で持ち, 別の repo の同じ番号と混ざらないようにする
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub pr: String,
+    pub session: String,
+    /// 紐づけた時刻. 除外では持たない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<Utc>>,
+}
+
+/// 手で付けた紐づけと, 手で外した推定の紐づけ. 推定 (PR, branch) の誤りを消せるよう, 外した組を除外として残す
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Links {
+    #[serde(default)]
+    pub links: Vec<Link>,
+    #[serde(default)]
+    pub excluded: Vec<Link>,
+}
+
+impl Links {
+    fn has(list: &[Link], pr: &str, session: &str) -> bool {
+        list.iter().any(|l| l.pr == pr && l.session == session)
+    }
+
+    pub fn is_linked(&self, pr: &str, session: &str) -> bool {
+        Self::has(&self.links, pr, session)
+    }
+
+    pub fn is_excluded(&self, pr: &str, session: &str) -> bool {
+        Self::has(&self.excluded, pr, session)
+    }
+
+    /// 紐づけて除外を解く. 既に紐づいていれば何もしない
+    pub fn link(&mut self, pr: &str, session: &str, at: DateTime<Utc>) {
+        self.excluded
+            .retain(|l| !(l.pr == pr && l.session == session));
+        if !self.is_linked(pr, session) {
+            self.links.push(Link {
+                pr: pr.into(),
+                session: session.into(),
+                at: Some(at),
+            });
+        }
+    }
+
+    /// 紐づけを消して除外に入れる. 手動でなく推定で紐づいていたセッションも出さなくなる
+    pub fn unlink(&mut self, pr: &str, session: &str) {
+        self.links.retain(|l| !(l.pr == pr && l.session == session));
+        if !self.is_excluded(pr, session) {
+            self.excluded.push(Link {
+                pr: pr.into(),
+                session: session.into(),
+                at: None,
+            });
         }
     }
 }
@@ -91,18 +152,23 @@ pub struct Linked<'a> {
     pub live: Option<&'a LiveSession>,
 }
 
-/// PR (URL と head ブランチ) に紐づくセッション. 起動中で busy, 起動中, 停止の順に,
-/// その中は更新の新しい順に並べる
+/// PR (URL と head ブランチ) に紐づくセッション. 手動の紐づけは除外より強く, 推定の紐づけは除外で消える.
+/// 起動中で busy, 起動中, 停止の順に, その中は更新の新しい順に並べる
 pub fn sessions_for<'a>(
     url: &str,
     head: &str,
     all: &'a [ClaudeSession],
     live: &'a [LiveSession],
+    links: &Links,
 ) -> Vec<Linked<'a>> {
     let mut linked: Vec<Linked> = all
         .iter()
         .filter_map(|s| {
-            let source = if s.pr_urls.contains(url) {
+            let source = if links.is_linked(url, &s.id) {
+                LinkSource::Manual
+            } else if links.is_excluded(url, &s.id) {
+                return None;
+            } else if s.pr_urls.contains(url) {
                 LinkSource::PrLink
             } else if s.branches.contains(head) {
                 LinkSource::Branch
@@ -128,6 +194,32 @@ pub fn sessions_for<'a>(
             .then(b.session.updated_at.cmp(&a.session.updated_at))
     });
     linked
+}
+
+/// `a` で紐づけられるセッション. PR に紐づいていないもののうち, 名前, 最後の入力, ブランチ, ID に
+/// query を含むもの (大文字小文字を無視) を更新の新しい順に並べる
+pub fn attach_choices<'a>(
+    linked: &[Linked],
+    all: &'a [ClaudeSession],
+    query: &str,
+) -> Vec<&'a ClaudeSession> {
+    let q = query.to_lowercase();
+    let hit = |s: &ClaudeSession| {
+        q.is_empty()
+            || s.id.to_lowercase().contains(&q)
+            || [&s.title, &s.last_prompt]
+                .into_iter()
+                .flatten()
+                .chain(&s.branches)
+                .any(|t| t.to_lowercase().contains(&q))
+    };
+    let mut choices: Vec<&ClaudeSession> = all
+        .iter()
+        .filter(|s| !linked.iter().any(|l| l.session.id == s.id))
+        .filter(|s| hit(s))
+        .collect();
+    choices.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    choices
 }
 
 /// 一覧の列に出す, 紐づくセッションの件数と一番動いている状態
@@ -203,7 +295,7 @@ mod tests {
             .insert("https://github.com/o/other/pull/7".into());
         let all = [by_url, by_branch, other_repo];
 
-        let got: Vec<(&str, LinkSource)> = sessions_for(URL, "feat", &all, &[])
+        let got: Vec<(&str, LinkSource)> = sessions_for(URL, "feat", &all, &[], &Links::default())
             .iter()
             .map(|l| (l.session.id.as_str(), l.source))
             .collect();
@@ -220,13 +312,95 @@ mod tests {
             })
             .to_vec();
         let lives = [live("idle", "idle"), live("busy", "busy")];
-        let linked = sessions_for(URL, "feat", &all, &lives);
+        let linked = sessions_for(URL, "feat", &all, &lives, &Links::default());
         let ids: Vec<&str> = linked.iter().map(|l| l.session.id.as_str()).collect();
         assert_eq!(ids, ["busy", "idle", "new", "old"]);
         assert_eq!(activity(&linked), Some((Activity::Busy, 4)));
         assert_eq!(activity(&linked[1..]), Some((Activity::Live, 3)));
         assert_eq!(activity(&linked[2..]), Some((Activity::Stopped, 2)));
         assert_eq!(activity(&[]), None);
+    }
+
+    /// 手動は除外より強く, 推定は除外で消える. 別の repo の同じ番号の PR の紐づけは当たらない
+    #[test]
+    fn manual_links_and_exclusions() {
+        let mut by_branch = session("branch", 1);
+        by_branch.branches.insert("feat".into());
+        let unrelated = session("manual", 2);
+        let other_repo = session("other", 3);
+        let all = [by_branch, unrelated, other_repo];
+        let at = Utc::now();
+        let mut links = Links::default();
+        links.link(URL, "manual", at);
+        links.link("https://github.com/o/other/pull/7", "other", at);
+        let ids = |links: &Links| -> Vec<(String, LinkSource)> {
+            sessions_for(URL, "feat", &all, &[], links)
+                .iter()
+                .map(|l| (l.session.id.clone(), l.source))
+                .collect()
+        };
+        assert_eq!(
+            ids(&links),
+            [
+                ("manual".to_string(), LinkSource::Manual),
+                ("branch".to_string(), LinkSource::Branch)
+            ]
+        );
+
+        links.unlink(URL, "branch");
+        links.unlink(URL, "manual");
+        assert!(ids(&links).is_empty());
+        assert_eq!(links.excluded.len(), 2);
+        // 2 回外しても除外は 1 つ
+        links.unlink(URL, "manual");
+        assert_eq!(links.excluded.len(), 2);
+
+        // 紐づけ直すと除外が解ける
+        links.link(URL, "branch", at);
+        links.link(URL, "branch", at);
+        assert_eq!(ids(&links), [("branch".to_string(), LinkSource::Manual)]);
+        assert_eq!(links.excluded.len(), 1);
+        assert_eq!(links.links.len(), 2);
+    }
+
+    #[test]
+    fn attach_choices_filter_and_order() {
+        let mut linked_one = session("linked", 5);
+        linked_one.pr_urls.insert(URL.into());
+        let mut old = session("old", 1);
+        old.title = Some("CI を直す".into());
+        let mut new = session("new", 2);
+        new.branches.insert("feat-ci".into());
+        let all = [linked_one, old, new];
+        let linked = sessions_for(URL, "feat", &all, &[], &Links::default());
+        let ids = |q: &str| -> Vec<String> {
+            attach_choices(&linked, &all, q)
+                .iter()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(""), ["new", "old"]);
+        assert_eq!(ids("ci"), ["new", "old"]);
+        assert_eq!(ids("直す"), ["old"]);
+        assert_eq!(ids("OLD"), ["old"]);
+        assert!(ids("zzz").is_empty());
+    }
+
+    /// 紐づけのファイルの形
+    #[test]
+    fn links_json() {
+        let mut links = Links::default();
+        let at = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 1, 0, 0, 0).unwrap();
+        links.link(URL, "s1", at);
+        links.unlink(URL, "s2");
+        assert_eq!(
+            serde_json::to_string(&links).unwrap(),
+            r#"{"links":[{"pr":"https://github.com/o/r/pull/7","session":"s1","at":"2026-12-01T00:00:00Z"}],"excluded":[{"pr":"https://github.com/o/r/pull/7","session":"s2"}]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Links>("{}").unwrap(),
+            Links::default()
+        );
     }
 
     #[test]

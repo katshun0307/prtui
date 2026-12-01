@@ -45,6 +45,13 @@ pub(super) fn draw_claude_menu(f: &mut Frame, state: &mut AppState, area: Rect) 
     if let Some(e) = &menu.error {
         detail.push(Line::from(Span::raw(format!(" {e}")).red()));
     }
+    if menu.confirm_unlink.is_some() {
+        detail.push(Line::from(
+            Span::raw(format!(" もう一度 x で #{} から外す", menu.number))
+                .yellow()
+                .bold(),
+        ));
+    }
     let title = format!(" Claude #{} {} ", menu.number, menu.title);
     let header = Line::from(Span::raw("  状態  更新 根拠    名前").fg(DIM));
     let popup = popup_area(area, (1 + items.len() + detail.len()) as u16);
@@ -72,6 +79,58 @@ pub(super) fn draw_claude_menu(f: &mut Frame, state: &mut AppState, area: Rect) 
     );
 }
 
+/// `a` で開く, PR に紐づけるセッションの選択画面. 1 行目が絞り込みの入力, その下に紐づいていないセッションを
+/// 更新の新しい順に並べる. Tab で選んだセッションは `[+]` (green) にする
+pub(super) fn draw_claude_picker(f: &mut Frame, state: &mut AppState, area: Rect) {
+    let choices = state.claude_attach_choices();
+    let Some(picker) = state.claude_picker() else {
+        return;
+    };
+    let items: Vec<ListItem> = choices
+        .iter()
+        .map(|s| {
+            let mark = if picker.chosen.contains(&s.id) {
+                Span::raw("[+] ").green().bold()
+            } else {
+                Span::raw("[ ] ").fg(DIM)
+            };
+            ListItem::new(Line::from(vec![
+                mark,
+                Span::raw(format!("{:>4} ", ago(s.updated_at))).fg(DIM),
+                Span::raw(s.label().to_string()),
+                Span::raw(format!("  {}", place(&s.cwd, &state.dir))).fg(DIM),
+            ]))
+        })
+        .collect();
+    let empty = items.is_empty();
+    let popup = popup_area(area, (items.len().max(1) + 1) as u16);
+    let block = Block::bordered().title(format!(" #{} に紐づけるセッション ", picker.number));
+    let inner = block.inner(popup);
+    f.render_widget(Clear, popup);
+    f.render_widget(block, popup);
+    let [input, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    f.render_widget(
+        Line::from(vec![
+            Span::raw(" > ").cyan().bold(),
+            Span::raw(picker.query.clone()),
+            Span::raw("▏").cyan(),
+        ]),
+        input,
+    );
+    if empty {
+        f.render_widget(Span::raw(" 該当するセッションが無い").fg(DIM), list);
+        return;
+    }
+    let Some(picker) = state.claude_picker_mut() else {
+        return;
+    };
+    f.render_stateful_widget(
+        List::new(items).highlight_style(Style::new().bg(SELECTED_BG)),
+        list,
+        &mut picker.list,
+    );
+}
+
 /// 状態は busy を yellow, 他の起動中を cyan, 停止を DIM の `-` にする. 一覧の CC 列と同じ意味
 fn item(l: &Linked, state: &AppState) -> ListItem<'static> {
     let status = match l.live {
@@ -82,8 +141,14 @@ fn item(l: &Linked, state: &AppState) -> ListItem<'static> {
     ListItem::new(Line::from(vec![
         status,
         Span::raw(format!("{:>4} ", ago(l.session.updated_at))).fg(DIM),
-        Span::raw(format!("{:<7} ", l.source.label())).fg(DIM),
+        Span::raw(pad(l.source.label(), 8)).fg(DIM),
         Span::raw(l.session.label().to_string()),
         Span::raw(format!("  {}", place(&l.session.cwd, &state.dir))).fg(DIM),
     ]))
+}
+
+/// 全角文字を含む文字列を表示幅で左寄せにする. `format!` の幅は文字数で数えるため
+fn pad(s: &str, width: usize) -> String {
+    let w = Span::raw(s).width();
+    format!("{s}{}", " ".repeat(width.saturating_sub(w)))
 }

@@ -8,7 +8,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 use crate::domain::cache::Cache;
-use crate::domain::claude::{ClaudeSession, LiveSession};
+use crate::domain::claude::{ClaudeSession, Links, LiveSession};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -72,6 +72,9 @@ pub trait ClaudeLocal: Send + Sync + 'static {
     fn scan(&self) -> Result<Vec<ClaudeSession>>;
     /// 起動中のセッション. repo の外のものも含む
     fn live(&self) -> Result<Vec<LiveSession>>;
+    /// prtui で付けた紐づけ. ファイルが無ければ空, 読めなければエラー
+    fn load_links(&self) -> Result<Links>;
+    fn save_links(&self, links: &Links) -> Result<()>;
 }
 
 /// PR 一覧のキャッシュ
@@ -129,7 +132,7 @@ pub(crate) mod fake {
 
     use super::{CacheStore, ClaudeLocal, Desktop, Devin, Git, Github, Ports};
     use crate::domain::cache::Cache;
-    use crate::domain::claude::{ClaudeSession, LiveSession};
+    use crate::domain::claude::{ClaudeSession, Links, LiveSession};
     use crate::domain::conversation::{Conversation, ReviewAction};
     use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
     use crate::domain::diff::Diff;
@@ -361,6 +364,7 @@ pub(crate) mod fake {
         pub calls: Mutex<Vec<String>>,
         pub sessions: Mutex<Result<Vec<ClaudeSession>, String>>,
         pub live: Mutex<Result<Vec<LiveSession>, String>>,
+        pub links: Mutex<Result<Links, String>>,
     }
 
     impl Default for FakeClaude {
@@ -369,6 +373,7 @@ pub(crate) mod fake {
                 calls: Mutex::default(),
                 sessions: Mutex::new(Ok(vec![])),
                 live: Mutex::new(Ok(vec![])),
+                links: Mutex::new(Ok(Links::default())),
             }
         }
     }
@@ -382,6 +387,16 @@ pub(crate) mod fake {
         fn live(&self) -> Result<Vec<LiveSession>> {
             self.calls.lock().unwrap().push("live".into());
             cloned(&self.live)
+        }
+
+        fn load_links(&self) -> Result<Links> {
+            cloned(&self.links)
+        }
+
+        fn save_links(&self, links: &Links) -> Result<()> {
+            self.calls.lock().unwrap().push("save_links".into());
+            *self.links.lock().unwrap() = Ok(links.clone());
+            Ok(())
         }
     }
 

@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 
 use super::ports::{CacheStore, ClaudeLocal, Desktop, Devin, Git, Github, Ports};
 use crate::domain::cache::Cache;
-use crate::domain::claude::{ClaudeSession, LiveSession};
+use crate::domain::claude::{ClaudeSession, Links, LiveSession};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -143,6 +143,14 @@ impl ClaudeLocal for ClaudeFiles {
 
     fn live(&self) -> Result<Vec<LiveSession>> {
         claude::live()
+    }
+
+    fn load_links(&self) -> Result<Links> {
+        claude::load_links(&self.repo)
+    }
+
+    fn save_links(&self, links: &Links) -> Result<()> {
+        claude::save_links(&self.repo, links)
     }
 }
 

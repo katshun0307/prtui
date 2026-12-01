@@ -5,7 +5,9 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use ratatui::widgets::{ListState, TableState};
 
-use crate::domain::claude::{ClaudeSession, Linked, LiveSession, sessions_for};
+use crate::domain::claude::{
+    ClaudeSession, Linked, Links, LiveSession, attach_choices, sessions_for,
+};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::copy::CopyItem;
 use crate::domain::devin::{DevinMessage, DevinSession, session_for};
@@ -236,6 +238,8 @@ pub struct ClaudeMenu {
     pub list: ListState,
     /// 選択画面の下に出すエラー
     pub error: Option<String>,
+    /// `x` を 1 回押したセッション. もう一度 `x` で外す
+    pub confirm_unlink: Option<String>,
 }
 
 impl ClaudeMenu {
@@ -247,6 +251,32 @@ impl ClaudeMenu {
             head: pr.head_ref_name.clone(),
             list: ListState::default().with_selected(Some(0)),
             error: None,
+            confirm_unlink: None,
+        }
+    }
+}
+
+/// `C` の選択画面の `a` で開く, PR に紐づけるセッションの選択画面. 開いた `ClaudeMenu` の上に積む
+#[derive(Debug, Default)]
+pub struct ClaudePicker {
+    pub number: u64,
+    pub url: String,
+    pub head: String,
+    /// 紐づけるセッション ID. Tab で切り替える
+    pub chosen: Vec<String>,
+    /// 絞り込みの入力
+    pub query: String,
+    pub list: ListState,
+}
+
+impl ClaudePicker {
+    pub fn new(menu: &ClaudeMenu) -> Self {
+        Self {
+            number: menu.number,
+            url: menu.url.clone(),
+            head: menu.head.clone(),
+            list: ListState::default().with_selected(Some(0)),
+            ..Default::default()
         }
     }
 }
@@ -262,6 +292,10 @@ pub struct ClaudeState {
     pub live_loading: bool,
     /// 最後に起動中のセッションを読みに出した時刻
     pub last_live: Option<Instant>,
+    /// prtui で付けた紐づけと除外. 起動時に読み, 変えるたびに書く
+    pub links: Links,
+    /// 紐づけのファイルが読めなかった理由. 読めなかったファイルを空で上書きしないよう, その間は書かない
+    pub links_error: Option<String>,
 }
 
 /// 一覧の上に重ねて開く画面. `AppState::screens` に開いた順に積む.
@@ -284,6 +318,8 @@ pub enum Screen {
     Merge(MergeMenu),
     /// `C` で開く Claude Code のセッションの選択画面. ポップアップ
     Claude(ClaudeMenu),
+    /// `C` の選択画面の `a` で開く, 紐づけるセッションの選択画面. ポップアップ
+    ClaudeAttach(ClaudePicker),
 }
 
 impl Screen {
@@ -347,6 +383,7 @@ screen_accessors! {
     Reviewers: ReviewerMenu => reviewer_menu, reviewer_menu_mut, pop_reviewer_menu;
     Merge: MergeMenu => merge_menu, merge_menu_mut, pop_merge_menu;
     Claude: ClaudeMenu => claude_menu, claude_menu_mut, pop_claude_menu;
+    ClaudeAttach: ClaudePicker => claude_picker, claude_picker_mut, pop_claude_picker;
 }
 
 /// 一覧のタブ
@@ -641,13 +678,37 @@ impl AppState {
             &pr.head_ref_name,
             &self.claude.sessions,
             &self.claude.live,
+            &self.claude.links,
         )
     }
 
     /// 選択画面に並べるセッション. 開いていなければ空
     pub fn claude_choices(&self) -> Vec<Linked<'_>> {
         self.claude_menu()
-            .map(|m| sessions_for(&m.url, &m.head, &self.claude.sessions, &self.claude.live))
+            .map(|m| self.claude_linked(&m.url, &m.head))
+            .unwrap_or_default()
+    }
+
+    fn claude_linked(&self, url: &str, head: &str) -> Vec<Linked<'_>> {
+        sessions_for(
+            url,
+            head,
+            &self.claude.sessions,
+            &self.claude.live,
+            &self.claude.links,
+        )
+    }
+
+    /// 紐づけるセッションの選択画面に並べるセッション. 開いていなければ空
+    pub fn claude_attach_choices(&self) -> Vec<&ClaudeSession> {
+        self.claude_picker()
+            .map(|p| {
+                attach_choices(
+                    &self.claude_linked(&p.url, &p.head),
+                    &self.claude.sessions,
+                    &p.query,
+                )
+            })
             .unwrap_or_default()
     }
 
