@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Borders, Cell, Row, Table};
 use super::format::{ago, devin_label};
 use super::{DIM, HEADER_FG, SELECTED_BG, devin_style};
 use crate::app::{AppState, Tab};
+use crate::domain::claude::{Activity, activity};
 use crate::domain::devin::DevinSession;
 use crate::domain::local::LocalState;
 use crate::domain::pr::{CheckState, MyReview, Pr, ReviewerState};
@@ -85,6 +86,11 @@ const DEVIN: Column = Column {
     shown: |s| s.local.devin.is_some(),
     ..col("Devin", 11, |s, p| Cell::from(devin_span(s.devin_for(p))))
 };
+/// Claude Code を使っていない repo では常に空なので出さない
+const CLAUDE: Column = Column {
+    shown: |s| !s.claude.sessions.is_empty(),
+    ..col("CC", 4, claude_cell)
+};
 const UPDATED: Column = col("更新", 4, |_, p| Cell::from(ago(p.updated_at)).fg(DIM));
 /// 残りの幅を使う. 自分タブ以外は stack をまとめないので字下げしない
 const TITLE: Column = Column {
@@ -106,6 +112,7 @@ const MINE: &[Column] = &[
     REVIEWER,
     LOCAL,
     DEVIN,
+    CLAUDE,
     UPDATED,
     Column {
         cell: |_, p| title_cell(p),
@@ -126,6 +133,7 @@ const REVIEW: &[Column] = &[
     REVIEWER,
     LOCAL,
     DEVIN,
+    CLAUDE,
     UPDATED,
     TITLE,
 ];
@@ -144,6 +152,7 @@ const CUSTOM: &[Column] = &[
     col("Assignee", 12, |_, p| assignee_cell(p)),
     LOCAL,
     DEVIN,
+    CLAUDE,
     UPDATED,
     TITLE,
 ];
@@ -316,6 +325,16 @@ fn devin_span(found: Option<(&DevinSession, usize)>) -> Span<'static> {
     match found {
         Some((s, count)) => Span::styled(devin_label(s, count), devin_style(s)),
         None => Span::raw(""),
+    }
+}
+
+/// 紐づく Claude Code のセッションの件数. busy があれば `●`, 起動中があれば `◐` を前に付ける
+fn claude_cell(state: &AppState, p: &Pr) -> Cell<'static> {
+    match activity(&state.claude_for(p)) {
+        None => Cell::from(""),
+        Some((Activity::Busy, n)) => Cell::from(format!("●{n}")).yellow(),
+        Some((Activity::Live, n)) => Cell::from(format!("◐{n}")).cyan(),
+        Some((Activity::Stopped, n)) => Cell::from(n.to_string()).fg(DIM),
     }
 }
 

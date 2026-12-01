@@ -13,6 +13,7 @@ use crate::domain::linear::{issue_url, linear_issue_key};
 use crate::domain::op::PrOp;
 
 mod chat;
+mod claude;
 mod event;
 mod label;
 mod merge;
@@ -20,15 +21,18 @@ mod picker;
 mod pr_view;
 mod reviewer;
 
+pub use claude::after_suspend;
 pub use event::handle_event;
 
 /// 全件を取り直す間隔
 pub const AUTO_REFRESH: Duration = Duration::from_secs(300);
 /// 会話ビューを開いている間にメッセージを取り直す間隔
 pub const CHAT_POLL: Duration = Duration::from_secs(5);
+/// repo に Claude Code のセッションがある間に, 起動中のセッションを読み直す間隔
+pub const CLAUDE_POLL: Duration = Duration::from_secs(5);
 
 /// 全タブの全件を取り直す. 取得中のタブは飛ばす.
-/// Devin を設定していれば session 一覧も取り直す. それぞれ独立に走らせる
+/// Devin を設定していれば session 一覧も取り直す. Claude Code のセッションも読み直す. それぞれ独立に走らせる
 pub fn refresh(state: &mut AppState) -> Vec<Effect> {
     let mut effects = vec![];
     state.last_fetch = Some(Instant::now());
@@ -50,11 +54,13 @@ pub fn refresh(state: &mut AppState) -> Vec<Effect> {
         state.sessions_loading = true;
         effects.push(Effect::FetchSessions);
     }
+    effects.extend(claude::scan(state));
     effects
 }
 
 /// 時間で起きる遷移. main のループから毎回呼ぶ.
-/// 会話ビューのメッセージを `CHAT_POLL` ごとに, 全件を `AUTO_REFRESH` ごとに取り直す
+/// 会話ビューのメッセージを `CHAT_POLL` ごとに, 起動中の Claude Code のセッションを `CLAUDE_POLL` ごとに,
+/// 全件を `AUTO_REFRESH` ごとに取り直す
 pub fn tick(state: &mut AppState, now: Instant) -> Vec<Effect> {
     let mut effects = vec![];
     if let Some(chat) = state.chat_mut()
@@ -66,6 +72,14 @@ pub fn tick(state: &mut AppState, now: Instant) -> Vec<Effect> {
         chat.fetching = true;
         chat.last_poll = Some(now);
         effects.push(Effect::FetchMessages(chat.session_id.clone()));
+    }
+    if !state.claude.sessions.is_empty()
+        && state
+            .claude
+            .last_live
+            .is_none_or(|t| now.saturating_duration_since(t) >= CLAUDE_POLL)
+    {
+        effects.extend(claude::poll_live(state, now));
     }
     if state
         .last_fetch
@@ -114,6 +128,8 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         Some(Screen::Labels(_)) => return label::label_key(state, key),
         Some(Screen::Reviewers(_)) => return reviewer::reviewer_key(state, key),
         Some(Screen::Merge(_)) => return merge::merge_key(state, key),
+        Some(Screen::Claude(_)) => return claude::claude_key(state, key),
+        Some(Screen::ClaudeAttach(_)) => return claude::picker_key(state, key),
         None => {}
     }
     if state.tab.is_readonly()
@@ -189,6 +205,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Char('l') => open_linear(state),
         KeyCode::Char('L') => open_linear_review(state),
         KeyCode::Char('v') => chat::open_chat(state),
+        KeyCode::Char('C') => claude::open_claude(state),
         KeyCode::Char('p') => pr_view::open_pr_view(state),
         KeyCode::Char('V') if state.tab.is_readonly() => state
             .selected()
@@ -197,13 +214,14 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             .collect(),
         KeyCode::Char('d') => state
             .selected()
-            .map(|p| {
-                Effect::Suspend(vec![
+            .map(|p| Effect::Suspend {
+                cmd: vec![
                     "gh".into(),
                     "pr".into(),
                     "diff".into(),
                     p.number.to_string(),
-                ])
+                ],
+                dir: state.dir.clone(),
             })
             .into_iter()
             .collect(),
@@ -435,7 +453,7 @@ mod tests {
     use super::test_util::{
         code, custom_state, devin_state, key, message, pr, review_state, state,
     };
-    use super::{AUTO_REFRESH, handle_event, handle_key, refresh, tick};
+    use super::{AUTO_REFRESH, CLAUDE_POLL, handle_event, handle_key, refresh, tick};
     use crate::app::event::{Effect, Event};
     use crate::app::state::{AppState, Tab};
     use crate::domain::op::PrOp;
@@ -595,12 +613,10 @@ mod tests {
         let mut s = state(vec![pr(7)]);
         assert_eq!(
             handle_key(&mut s, key('d')),
-            vec![Effect::Suspend(vec![
-                "gh".into(),
-                "pr".into(),
-                "diff".into(),
-                "7".into()
-            ])]
+            vec![Effect::Suspend {
+                cmd: vec!["gh".into(), "pr".into(), "diff".into(), "7".into()],
+                dir: "/tmp".into(),
+            }]
         );
     }
 
@@ -771,13 +787,21 @@ mod tests {
     #[test]
     fn refresh_fetches_sessions_only_with_config() {
         let mut s = state(vec![]);
-        assert_eq!(refresh(&mut s), vec![Effect::Fetch, Effect::FetchReviews]);
+        assert_eq!(
+            refresh(&mut s),
+            vec![Effect::Fetch, Effect::FetchReviews, Effect::ScanClaude]
+        );
         assert!(!s.sessions_loading);
 
         let mut s = devin_state(vec![]);
         assert_eq!(
             refresh(&mut s),
-            vec![Effect::Fetch, Effect::FetchReviews, Effect::FetchSessions]
+            vec![
+                Effect::Fetch,
+                Effect::FetchReviews,
+                Effect::FetchSessions,
+                Effect::ScanClaude
+            ]
         );
         assert!(s.sessions_loading);
         // 取得中はどちらも出さない
@@ -797,8 +821,26 @@ mod tests {
         assert!(tick(&mut s, now + Duration::from_secs(1)).is_empty());
         assert_eq!(
             tick(&mut s, now + AUTO_REFRESH),
-            vec![Effect::Fetch, Effect::FetchReviews]
+            vec![Effect::Fetch, Effect::FetchReviews, Effect::ScanClaude]
         );
         assert!(s.mine.loading && s.review.loading);
+    }
+
+    /// 起動中の Claude Code のセッションは, repo にセッションがある間だけ `CLAUDE_POLL` ごとに読む
+    #[test]
+    fn tick_polls_claude_live() {
+        let mut s = state(vec![]);
+        let now = Instant::now();
+        assert!(tick(&mut s, now).is_empty());
+        s.claude.sessions = vec![crate::domain::claude::ClaudeSession::fixture("a", 0)];
+        assert_eq!(tick(&mut s, now), vec![Effect::FetchClaudeLive]);
+        // 読み込み中と間隔の内側では出さない
+        s.claude.live_loading = false;
+        assert!(tick(&mut s, now + Duration::from_secs(1)).is_empty());
+        assert_eq!(
+            tick(&mut s, now + CLAUDE_POLL),
+            vec![Effect::FetchClaudeLive]
+        );
+        assert!(tick(&mut s, now + CLAUDE_POLL * 2).is_empty());
     }
 }

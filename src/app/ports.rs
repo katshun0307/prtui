@@ -1,6 +1,7 @@
 //! runtime が外とやりとりする口. 実装は adapters.rs で infra に繋ぎ, テストでは fake に差し替える.
 //! スレッドに渡すので `Send + Sync + 'static` にする
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 use crate::domain::cache::Cache;
+use crate::domain::claude::{ClaudeSession, Links, LiveSession};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -54,6 +56,9 @@ pub trait Github: Send + Sync + 'static {
 /// メイン checkout のブランチと git config
 pub trait Git: Send + Sync + 'static {
     fn read_local_state(&self) -> Result<LocalState>;
+    /// Claude Code のセッションを動かす PR の worktree. 無ければ作って PR を checkout する.
+    /// あって head 以外を checkout していればエラー
+    fn pr_worktree(&self, number: u64, head: &str) -> Result<PathBuf>;
 }
 
 /// Devin API. session 一覧を絞る repo は実装が持つ
@@ -63,6 +68,19 @@ pub trait Devin: Send + Sync + 'static {
     fn fetch_messages(&self, cfg: &DevinConfig, id: &str) -> Result<Vec<DevinMessage>>;
     /// 送信後の session を返す
     fn send_message(&self, cfg: &DevinConfig, id: &str, text: &str) -> Result<DevinSession>;
+}
+
+/// ローカルの Claude Code の記録. repo のメイン checkout と repo 名は実装が持つ
+pub trait ClaudeLocal: Send + Sync + 'static {
+    /// repo のセッション
+    fn scan(&self) -> Result<Vec<ClaudeSession>>;
+    /// 起動中のセッション. repo の外のものも含む
+    fn live(&self) -> Result<Vec<LiveSession>>;
+    /// prtui で付けた紐づけ. ファイルが無ければ空, 読めなければエラー
+    fn load_links(&self) -> Result<Links>;
+    fn save_links(&self, links: &Links) -> Result<()>;
+    /// 新しいセッションの ID (UUID)
+    fn new_session_id(&self) -> Result<String>;
 }
 
 /// PR 一覧のキャッシュ
@@ -83,6 +101,7 @@ pub struct Ports {
     pub gh: Arc<dyn Github>,
     pub git: Arc<dyn Git>,
     pub devin: Arc<dyn Devin>,
+    pub claude: Arc<dyn ClaudeLocal>,
     pub cache: Arc<dyn CacheStore>,
     pub desktop: Arc<dyn Desktop>,
 }
@@ -117,8 +136,9 @@ pub(crate) mod fake {
     use anyhow::{Result, anyhow};
     use chrono::{DateTime, Utc};
 
-    use super::{CacheStore, Desktop, Devin, Git, Github, Ports};
+    use super::{CacheStore, ClaudeLocal, Desktop, Devin, Git, Github, Ports};
     use crate::domain::cache::Cache;
+    use crate::domain::claude::{ClaudeSession, Links, LiveSession};
     use crate::domain::conversation::{Conversation, ReviewAction};
     use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
     use crate::domain::diff::Diff;
@@ -293,11 +313,29 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub struct FakeGit {
         pub local: Mutex<LocalState>,
+        /// 呼ばれた `pr_worktree <n> <head>`
+        pub worktrees: Mutex<Vec<String>>,
+        /// Some なら pr_worktree はこの dir を返す
+        pub worktree_dir: Mutex<Option<std::path::PathBuf>>,
     }
 
     impl Git for FakeGit {
         fn read_local_state(&self) -> Result<LocalState> {
             Ok(self.local.lock().unwrap().clone())
+        }
+
+        /// `worktree_dir` か `/tmp/.claude/worktrees/pr-<n>` を返す
+        fn pr_worktree(&self, number: u64, head: &str) -> Result<std::path::PathBuf> {
+            self.worktrees
+                .lock()
+                .unwrap()
+                .push(format!("pr_worktree {number} {head}"));
+            Ok(self
+                .worktree_dir
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| format!("/tmp/.claude/worktrees/pr-{number}").into()))
         }
     }
 
@@ -343,6 +381,50 @@ pub(crate) mod fake {
         fn send_message(&self, _: &DevinConfig, id: &str, text: &str) -> Result<DevinSession> {
             self.record(format!("send_message {id} {text}"));
             cloned(&self.sent)
+        }
+    }
+
+    pub struct FakeClaude {
+        pub calls: Mutex<Vec<String>>,
+        pub sessions: Mutex<Result<Vec<ClaudeSession>, String>>,
+        pub live: Mutex<Result<Vec<LiveSession>, String>>,
+        pub links: Mutex<Result<Links, String>>,
+    }
+
+    impl Default for FakeClaude {
+        fn default() -> Self {
+            Self {
+                calls: Mutex::default(),
+                sessions: Mutex::new(Ok(vec![])),
+                live: Mutex::new(Ok(vec![])),
+                links: Mutex::new(Ok(Links::default())),
+            }
+        }
+    }
+
+    impl ClaudeLocal for FakeClaude {
+        fn scan(&self) -> Result<Vec<ClaudeSession>> {
+            self.calls.lock().unwrap().push("scan".into());
+            cloned(&self.sessions)
+        }
+
+        fn live(&self) -> Result<Vec<LiveSession>> {
+            self.calls.lock().unwrap().push("live".into());
+            cloned(&self.live)
+        }
+
+        fn load_links(&self) -> Result<Links> {
+            cloned(&self.links)
+        }
+
+        fn save_links(&self, links: &Links) -> Result<()> {
+            self.calls.lock().unwrap().push("save_links".into());
+            *self.links.lock().unwrap() = Ok(links.clone());
+            Ok(())
+        }
+
+        fn new_session_id(&self) -> Result<String> {
+            Ok("new-id".into())
         }
     }
 
@@ -400,6 +482,7 @@ pub(crate) mod fake {
         pub gh: Arc<FakeGh>,
         pub git: Arc<FakeGit>,
         pub devin: Arc<FakeDevin>,
+        pub claude: Arc<FakeClaude>,
         pub cache: Arc<MemCache>,
         pub desktop: Arc<FakeDesktop>,
     }
@@ -410,6 +493,7 @@ pub(crate) mod fake {
                 gh: self.gh.clone(),
                 git: self.git.clone(),
                 devin: self.devin.clone(),
+                claude: self.claude.clone(),
                 cache: self.cache.clone(),
                 desktop: self.desktop.clone(),
             }

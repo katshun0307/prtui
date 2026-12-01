@@ -18,6 +18,7 @@ use super::ports::{Ports, RuntimeConfig};
 use super::state::AppState;
 use super::update;
 use crate::domain::cache::{Cache, CustomCache};
+use crate::domain::claude::{LinkOp, use_main_checkout};
 use crate::domain::devin::DevinConfig;
 
 pub struct App {
@@ -47,6 +48,14 @@ impl App {
         let mut state = AppState::new(dir, repo, local);
         if let Some(c) = cached {
             apply_cache(&mut state, c);
+        }
+        match ports.claude.load_links() {
+            Ok(links) => state.claude.links = links,
+            Err(e) => {
+                let e = format!("Claude Code の紐づけを読めない: {e:#}");
+                state.error(e.clone());
+                state.claude.links_error = Some(e);
+            }
         }
         Self {
             state,
@@ -79,9 +88,9 @@ impl App {
     /// エディタから戻ったときは書いた内容を `Event::Composed` にする
     pub fn resumed(&mut self, status: io::Result<ExitStatus>) {
         let Some(path) = self.pending_compose.take() else {
-            if let Err(e) = status {
-                self.state.error(e.to_string());
-            }
+            let effects =
+                update::after_suspend(&mut self.state, status.err().map(|e| e.to_string()));
+            self.perform(effects);
             return;
         };
         let res = match status {
@@ -95,16 +104,21 @@ impl App {
         self.handle_event(Event::Composed(res));
     }
 
-    /// スレッドから届いた結果をすべて反映する
-    pub fn pump(&mut self) {
+    /// スレッドから届いた結果をすべて反映する. 結果から外部コマンドを始めるときは Suspend を返す
+    pub fn pump(&mut self) -> Action {
+        let mut action = Action::None;
         while let Ok(ev) = self.rx.try_recv() {
-            self.handle_event(ev);
+            if let a @ (Action::Suspend { .. } | Action::Quit) = self.handle_event(ev) {
+                action = a;
+                break;
+            }
         }
+        action
     }
 
-    fn handle_event(&mut self, ev: Event) {
+    fn handle_event(&mut self, ev: Event) -> Action {
         let effects = update::handle_event(&mut self.state, ev);
-        self.perform(effects);
+        self.perform(effects)
     }
 
     /// Effect を順に実行する. Quit と Suspend は main への Action にする
@@ -113,7 +127,34 @@ impl App {
         for effect in effects {
             match effect {
                 Effect::Quit => action = Action::Quit,
-                Effect::Suspend(cmd) => action = Action::Suspend(cmd),
+                // dir が無いと TUI を抜けてから起動に失敗するので, 抜ける前に確かめる.
+                // 消した worktree で始めたセッションを再開しようとしたときに起きる
+                Effect::Suspend { cmd, dir } if !dir.is_dir() => {
+                    let e = format!("{} が無いので {} を起動しない", dir.display(), cmd[0]);
+                    let effects = update::after_suspend(&mut self.state, Some(e));
+                    self.perform(effects);
+                }
+                Effect::Suspend { cmd, dir } => action = Action::Suspend { cmd, dir },
+                Effect::ScanClaude => self.spawn(|p| Event::ClaudeScanned(p.claude.scan())),
+                Effect::FetchClaudeLive => self.spawn(|p| Event::ClaudeLive(p.claude.live())),
+                Effect::PrepareClaude(pr) => {
+                    let main = self.state.dir.clone();
+                    self.spawn(move |p| {
+                        let dir = p.git.read_local_state().and_then(|local| {
+                            if use_main_checkout(&local.current_branch, &pr) {
+                                Ok(main)
+                            } else {
+                                p.git.pr_worktree(pr.number, &pr.head)
+                            }
+                        });
+                        let res = dir.and_then(|d| Ok((d, p.claude.new_session_id()?)));
+                        Event::ClaudePrepared {
+                            number: pr.number,
+                            res,
+                        }
+                    });
+                }
+                Effect::ChangeClaudeLinks(ops) => self.change_links(&ops),
                 Effect::Fetch => {
                     self.spawn(|p| Event::Fetched(p.gh.fetch_prs()));
                     self.reload_local();
@@ -259,14 +300,21 @@ impl App {
                         .join(format!("prtui-compose-{}.md", std::process::id()));
                     match fs::write(&path, draft) {
                         Ok(()) => {
-                            action = Action::Suspend(editor_command(
-                                self.state.local.editor.as_deref(),
-                                &path.display().to_string(),
-                            ));
+                            action = Action::Suspend {
+                                cmd: editor_command(
+                                    self.state.local.editor.as_deref(),
+                                    &path.display().to_string(),
+                                ),
+                                dir: self.state.dir.clone(),
+                            };
                             self.pending_compose = Some(path);
                         }
-                        Err(e) => self
-                            .handle_event(Event::Composed(Err(anyhow!("{}: {e}", path.display())))),
+                        Err(e) => {
+                            self.handle_event(Event::Composed(Err(anyhow!(
+                                "{}: {e}",
+                                path.display()
+                            ))));
+                        }
                     }
                 }
             }
@@ -302,6 +350,25 @@ impl App {
             }
             Event::Reloaded(n, Box::new(res))
         });
+    }
+
+    /// 紐づけのファイルを読み直して ops を当ててから書き, 手元の紐づけもその結果にする.
+    /// 同じ repo の prtui を 2 つ開いていても, もう一方が書いた変更を消さないため.
+    /// 読めなければ書かない. 手元には ops を当てたものが残るので, 表示は操作のとおりになる
+    fn change_links(&mut self, ops: &[LinkOp]) {
+        let res = self.ports.claude.load_links().and_then(|mut links| {
+            for op in ops {
+                links.apply(op);
+            }
+            self.ports.claude.save_links(&links)?;
+            Ok(links)
+        });
+        match res {
+            Ok(links) => self.state.claude.links = links,
+            Err(e) => self
+                .state
+                .error(format!("Claude Code の紐づけの保存失敗: {e:#}")),
+        }
     }
 
     fn reload_local(&mut self) {
@@ -417,7 +484,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::{App, apply_cache, snapshot};
-    use crate::app::event::{Effect, WatchUntil};
+    use crate::app::event::{Effect, Event, WatchUntil};
     use crate::app::ports::RuntimeConfig;
     use crate::app::ports::fake::Fakes;
     use crate::app::state::AppState;
@@ -474,6 +541,212 @@ mod tests {
     /// `Pr` は PartialEq を持たないので JSON にして比べる
     fn json(c: &Cache) -> serde_json::Value {
         serde_json::to_value(c).unwrap()
+    }
+
+    /// `C` から再開したセッションを終えて戻ったら, 記録と起動中のセッションを読み直す
+    #[test]
+    fn claude_resume_and_rescan() {
+        use std::process::ExitStatus;
+
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        use crate::app::event::Action;
+        use crate::domain::claude::ClaudeSession;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let f = Fakes::default();
+        let mut a = app(&f);
+        let mut p = pr(1);
+        p.url = "https://github.com/o/r/pull/1".into();
+        a.state.mine.prs = vec![p];
+        let mut session = ClaudeSession::fixture("s1", 0);
+        session
+            .pr_urls
+            .insert("https://github.com/o/r/pull/1".into());
+        session.cwd = tmp.path().to_path_buf();
+        *f.claude.sessions.lock().unwrap() = Ok(vec![session]);
+
+        let shift_c = KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT);
+        assert!(matches!(a.handle_key(shift_c), Action::None));
+        a.pump_blocking(2);
+        assert_eq!(a.state.claude.sessions.len(), 1);
+
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        match a.handle_key(enter) {
+            Action::Suspend { cmd, dir } => {
+                assert_eq!(cmd, ["claude", "--resume", "s1"]);
+                assert_eq!(dir, tmp.path());
+            }
+            _ => panic!("Suspend にならない"),
+        }
+        a.resumed(Ok(ExitStatus::default()));
+        a.pump_blocking(2);
+        let mut calls = f.claude.calls.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(calls, ["live", "live", "scan", "scan"]);
+    }
+
+    /// 再開する dir が無ければ TUI を抜けずに選択画面にエラーを出す
+    #[test]
+    fn claude_resume_refused_when_dir_is_gone() {
+        use crate::app::event::Action;
+        use crate::app::state::ClaudeMenu;
+        let f = Fakes::default();
+        let mut a = app(&f);
+        a.state.push(ClaudeMenu::new(&pr(1)));
+        let action = a.perform(vec![Effect::Suspend {
+            cmd: vec!["claude".into()],
+            dir: "/no/such/dir".into(),
+        }]);
+        assert!(matches!(action, Action::None));
+        assert_eq!(
+            a.state.claude_menu().unwrap().error.as_deref(),
+            Some("/no/such/dir が無いので claude を起動しない")
+        );
+    }
+
+    fn pr_ref(head: &str, base: &str) -> crate::domain::claude::PrRef {
+        crate::domain::claude::PrRef {
+            number: 1,
+            url: "https://github.com/o/r/pull/1".into(),
+            head: head.into(),
+            base: base.into(),
+        }
+    }
+
+    /// `n` で用意した worktree と ID で, スレッドの結果から Claude Code を起動する.
+    /// pump は Suspend で止まり, 残りの Event は次の pump に回す
+    #[test]
+    fn claude_new_session_suspends_from_pump() {
+        use crate::app::event::Action;
+        use crate::app::state::ClaudeMenu;
+        let tmp = tempfile::tempdir().unwrap();
+        let f = Fakes::default();
+        *f.git.worktree_dir.lock().unwrap() = Some(tmp.path().to_path_buf());
+        let mut a = app(&f);
+        let mut p = pr(1);
+        p.title = "直す".into();
+        p.url = "https://github.com/o/r/pull/1".into();
+        a.state.push(ClaudeMenu::new(&p));
+        a.perform(vec![Effect::PrepareClaude(pr_ref("b1", "main"))]);
+        let ev =
+            a.rx.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        a.tx.send(ev).unwrap();
+        a.tx.send(Event::ClaudeLive(Ok(vec![]))).unwrap();
+        a.state.claude.live_loading = true;
+        match a.pump() {
+            Action::Suspend { cmd, dir } => {
+                assert_eq!(cmd, ["claude", "--session-id", "new-id", "-n", "#1 直す"]);
+                assert_eq!(dir, tmp.path());
+            }
+            _ => panic!("Suspend にならない"),
+        }
+        assert!(a.state.claude.live_loading, "残りの Event はまだ反映しない");
+        assert!(matches!(a.pump(), Action::None));
+        assert!(!a.state.claude.live_loading);
+        assert_eq!(*f.git.worktrees.lock().unwrap(), ["pr_worktree 1 b1"]);
+        assert!(
+            f.claude
+                .links
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_linked("https://github.com/o/r/pull/1", "new-id")
+        );
+    }
+
+    /// PR の head をメイン checkout で checkout 中ならメイン checkout で始め, worktree は作らない.
+    /// checkout 中のブランチはその場で読む
+    #[test]
+    fn claude_new_session_in_main_checkout() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        f.git.local.lock().unwrap().current_branch = "b1".into();
+        a.perform(vec![Effect::PrepareClaude(pr_ref("b1", "main"))]);
+        let Event::ClaudePrepared { res, .. } =
+            a.rx.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+        else {
+            panic!("ClaudePrepared にならない");
+        };
+        assert_eq!(res.unwrap(), (PathBuf::from("/tmp"), "new-id".into()));
+        assert!(f.git.worktrees.lock().unwrap().is_empty());
+
+        // head と base が同じ名前なら checkout 中でも worktree で始める
+        f.git.local.lock().unwrap().current_branch = "main".into();
+        a.perform(vec![Effect::PrepareClaude(pr_ref("main", "main"))]);
+        let _ = a.rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(*f.git.worktrees.lock().unwrap(), ["pr_worktree 1 main"]);
+    }
+
+    /// 紐づけは起動時に読む. 変えるときはファイルを読み直して差分を当てて書く.
+    /// 別の prtui が書いた紐づけを消さない
+    #[test]
+    fn claude_links_merge_on_change() {
+        use crate::domain::claude::{LinkOp, Links};
+        const URL: &str = "https://github.com/o/r/pull/1";
+        let f = Fakes::default();
+        let mut links = Links::default();
+        links.link(URL, "s1", Utc::now());
+        *f.claude.links.lock().unwrap() = Ok(links.clone());
+        let mut a = app(&f);
+        assert_eq!(a.state.claude.links, links);
+
+        // 別の prtui が s2 を紐づけた
+        f.claude
+            .links
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .link(URL, "s2", Utc::now());
+        a.perform(vec![Effect::ChangeClaudeLinks(vec![LinkOp::Unlink {
+            pr: URL.into(),
+            session: "s1".into(),
+        }])]);
+        let saved = f.claude.links.lock().unwrap().clone().unwrap();
+        assert!(saved.is_linked(URL, "s2"));
+        assert!(saved.is_excluded(URL, "s1") && !saved.is_linked(URL, "s1"));
+        assert_eq!(a.state.claude.links, saved);
+
+        // 読めなければ書かない
+        let saves = || {
+            f.claude
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| *c == "save_links")
+                .count()
+        };
+        assert_eq!(saves(), 1);
+        *f.claude.links.lock().unwrap() = Err("expected value at line 1".into());
+        a.perform(vec![Effect::ChangeClaudeLinks(vec![])]);
+        assert_eq!(
+            message(&a.state),
+            (
+                "Claude Code の紐づけの保存失敗: expected value at line 1",
+                true
+            )
+        );
+        assert_eq!(saves(), 1);
+    }
+
+    #[test]
+    fn claude_links_unreadable_at_start() {
+        let f = Fakes::default();
+        *f.claude.links.lock().unwrap() = Err("expected value at line 1".into());
+        let a = app(&f);
+        assert_eq!(
+            message(&a.state),
+            (
+                "Claude Code の紐づけを読めない: expected value at line 1",
+                true
+            )
+        );
+        assert!(a.state.claude.links_error.is_some());
     }
 
     #[test]

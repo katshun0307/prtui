@@ -1,4 +1,4 @@
-//! ラベルと review 依頼の選択画面で共通の, 絞り込みの入力とカーソル移動.
+//! ラベル, review 依頼, Claude Code のセッションの選択画面で共通の, 絞り込みの入力とカーソル移動.
 //! 文字は絞り込みに使うので, 移動は ↑↓ か Ctrl-p / Ctrl-n で行う
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -39,7 +39,7 @@ fn set_query(query: &mut String, list: &mut ListState, q: String) {
 }
 
 /// 端を越えたら反対の端に回る
-fn move_cursor(list: &mut ListState, len: usize, delta: isize) {
+pub(super) fn move_cursor(list: &mut ListState, len: usize, delta: isize) {
     if len == 0 {
         return;
     }

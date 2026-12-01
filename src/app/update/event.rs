@@ -3,6 +3,7 @@
 use chrono::Utc;
 
 use super::chat::send;
+use super::claude;
 use super::label::{clamp_cursor, diff_text};
 use super::pr_view::{save_body, submit_review};
 use super::reviewer;
@@ -36,6 +37,45 @@ fn fetched_list(list: &mut PrList, res: anyhow::Result<Vec<Pr>>) -> Vec<Effect> 
 
 pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
     match ev {
+        Event::ClaudePrepared { number, res } => claude::prepared(state, number, res),
+        Event::ClaudeScanned(res) => {
+            state.claude.scanning = false;
+            match res {
+                Ok(sessions) => claude::keep_cursor(state, |s| s.claude.sessions = sessions),
+                Err(e) => state.error(format!("Claude Code のセッションの読み込み失敗: {e}")),
+            }
+            if std::mem::take(&mut state.claude.rescan) {
+                return claude::scan(state);
+            }
+            vec![]
+        }
+        Event::ClaudeLive(res) => {
+            state.claude.live_loading = false;
+            // 5 秒ごとに読むので, 失敗はフッターに出さず前の状態を出し続ける
+            if let Ok(live) = res {
+                claude::keep_cursor(state, |s| s.claude.live = live);
+                // repo で一覧に無いセッションが起動していれば, 外で始めたセッションなので読み直す.
+                // 最初の入力までは jsonl が無いことがあるので, 同じセッションでは 1 回だけ読み直す
+                let unknown: Vec<String> = state
+                    .claude
+                    .live
+                    .iter()
+                    .filter(|l| {
+                        l.cwd.starts_with(&state.dir)
+                            && !state.claude.sessions.iter().any(|s| s.id == l.session_id)
+                    })
+                    .map(|l| l.session_id.clone())
+                    .collect();
+                let mut fresh = false;
+                for id in unknown {
+                    fresh |= state.claude.scanned_for.insert(id);
+                }
+                if fresh {
+                    return claude::scan(state);
+                }
+            }
+            vec![]
+        }
         Event::Fetched(res) => {
             state.mine.loading = false;
             match res {
@@ -533,7 +573,12 @@ mod tests {
         let mut s = custom_state(vec![], vec![pr(20)]);
         assert_eq!(
             refresh(&mut s),
-            vec![Effect::Fetch, Effect::FetchReviews, Effect::FetchCustom(0)]
+            vec![
+                Effect::Fetch,
+                Effect::FetchReviews,
+                Effect::FetchCustom(0),
+                Effect::ScanClaude
+            ]
         );
         // 取得中は出し直さない
         assert_eq!(refresh(&mut s), vec![]);

@@ -1,5 +1,8 @@
 use anyhow::Result;
 
+use std::path::PathBuf;
+
+use crate::domain::claude::{ClaudeSession, LinkOp, LiveSession, PrRef};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -78,21 +81,37 @@ pub enum Event {
         remove: Vec<String>,
         res: Result<String>,
     },
+    /// repo の Claude Code のセッション
+    ClaudeScanned(Result<Vec<ClaudeSession>>),
+    /// 起動中の Claude Code のセッション. repo の外のものも含む
+    ClaudeLive(Result<Vec<LiveSession>>),
+    /// PR #number の新しいセッションを始める dir と ID
+    ClaudePrepared {
+        number: u64,
+        res: Result<(PathBuf, String)>,
+    },
 }
 
 /// main への指示
 pub enum Action {
     None,
     Quit,
-    /// TUI を一時停止して外部コマンドを端末に繋いで実行する
-    Suspend(Vec<String>),
+    /// TUI を一時停止して外部コマンドを dir で端末に繋いで実行する
+    Suspend {
+        cmd: Vec<String>,
+        dir: PathBuf,
+    },
 }
 
 /// update が runtime に実行を求める副作用
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Quit,
-    Suspend(Vec<String>),
+    /// TUI を一時停止して外部コマンドを dir で実行する
+    Suspend {
+        cmd: Vec<String>,
+        dir: PathBuf,
+    },
     /// 全件取得をスレッドで行い, LocalState を同期で読み直す
     Fetch,
     /// レビュータブの全件取得をスレッドで行う. 自分タブの取得とは独立
@@ -183,6 +202,16 @@ pub enum Effect {
         add: Vec<String>,
         remove: Vec<String>,
     },
+    /// repo の Claude Code のセッションをスレッドで読む
+    ScanClaude,
+    /// 起動中の Claude Code のセッションをスレッドで読む
+    FetchClaudeLive,
+    /// PR とセッションの紐づけを変える. ファイルを読み直してから当てて書く
+    ChangeClaudeLinks(Vec<LinkOp>),
+    /// PR の新しいセッションの dir と ID をスレッドで用意する. PR の head をメイン checkout で
+    /// checkout 中ならメイン checkout, そうでなければ PR の worktree (無ければ作る).
+    /// checkout 中のブランチはその場で読む. 一覧の取得のときに読んだ値は古いことがあるため
+    PrepareClaude(PrRef),
 }
 
 /// watch を止める条件. 取り直した PR (open でなくなっていれば None) で判定する
