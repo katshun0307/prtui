@@ -1,6 +1,7 @@
 //! runtime が外とやりとりする口. 実装は adapters.rs で infra に繋ぎ, テストでは fake に差し替える.
 //! スレッドに渡すので `Send + Sync + 'static` にする
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,6 +51,8 @@ pub trait Github: Send + Sync + 'static {
     fn edit_labels(&self, number: u64, add: &[String], remove: &[String]) -> Result<String>;
     /// Linear の bot のコメントに見つからなければ None
     fn linear_review_url(&self, number: u64) -> Result<Option<String>>;
+    /// Claude Code のセッションを動かす PR の worktree. 無ければ作って PR を checkout する
+    fn pr_worktree(&self, number: u64) -> Result<PathBuf>;
 }
 
 /// メイン checkout のブランチと git config
@@ -75,6 +78,8 @@ pub trait ClaudeLocal: Send + Sync + 'static {
     /// prtui で付けた紐づけ. ファイルが無ければ空, 読めなければエラー
     fn load_links(&self) -> Result<Links>;
     fn save_links(&self, links: &Links) -> Result<()>;
+    /// 新しいセッションの ID (UUID)
+    fn new_session_id(&self) -> Result<String>;
 }
 
 /// PR 一覧のキャッシュ
@@ -289,6 +294,12 @@ pub(crate) mod fake {
             cloned(&self.linear)
         }
 
+        /// `/tmp/.claude/worktrees/pr-<n>` を返す
+        fn pr_worktree(&self, number: u64) -> Result<std::path::PathBuf> {
+            self.record(format!("pr_worktree {number}"));
+            Ok(format!("/tmp/.claude/worktrees/pr-{number}").into())
+        }
+
         fn fetch_labels(&self) -> Result<Vec<Label>> {
             self.record("fetch_labels".into());
             cloned(&self.labels)
@@ -397,6 +408,10 @@ pub(crate) mod fake {
             self.calls.lock().unwrap().push("save_links".into());
             *self.links.lock().unwrap() = Ok(links.clone());
             Ok(())
+        }
+
+        fn new_session_id(&self) -> Result<String> {
+            Ok("new-id".into())
         }
     }
 

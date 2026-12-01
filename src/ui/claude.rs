@@ -45,6 +45,11 @@ pub(super) fn draw_claude_menu(f: &mut Frame, state: &mut AppState, area: Rect) 
     if let Some(e) = &menu.error {
         detail.push(Line::from(Span::raw(format!(" {e}")).red()));
     }
+    if menu.preparing {
+        detail.push(Line::from(
+            Span::raw(format!(" #{} の worktree を用意中…", menu.number)).fg(DIM),
+        ));
+    }
     if menu.confirm_unlink.is_some() {
         detail.push(Line::from(
             Span::raw(format!(" もう一度 x で #{} から外す", menu.number))

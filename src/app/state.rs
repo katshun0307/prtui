@@ -240,6 +240,8 @@ pub struct ClaudeMenu {
     pub error: Option<String>,
     /// `x` を 1 回押したセッション. もう一度 `x` で外す
     pub confirm_unlink: Option<String>,
+    /// `n` で新しいセッションの worktree を用意している
+    pub preparing: bool,
 }
 
 impl ClaudeMenu {
@@ -252,6 +254,7 @@ impl ClaudeMenu {
             list: ListState::default().with_selected(Some(0)),
             error: None,
             confirm_unlink: None,
+            preparing: false,
         }
     }
 }

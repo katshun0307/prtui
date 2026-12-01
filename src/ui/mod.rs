@@ -227,9 +227,9 @@ fn footer_line(state: &AppState) -> Line<'static> {
         Some(Screen::Reviewers(_)) => Some(
             " 文字で絞り込み  ↑↓ 移動  Tab 依頼する相手を選ぶ (組はメンバー全員)  Enter 依頼 (選んでいなければカーソルの項目)  Esc 閉じる",
         ),
-        Some(Screen::Claude(_)) => {
-            Some(" Enter 再開  a 紐づける  xx 外す  y セッション ID をコピー  j/k 移動  Esc 閉じる")
-        }
+        Some(Screen::Claude(_)) => Some(
+            " Enter 再開  n 新規  a 紐づける  xx 外す  y セッション ID をコピー  j/k 移動  Esc 閉じる",
+        ),
         Some(Screen::ClaudeAttach(_)) => Some(
             " 文字で絞り込み  ↑↓ 移動  Tab 紐づけるセッションを選ぶ  Enter 紐づける (選んでいなければカーソルの項目)  Esc 戻る",
         ),

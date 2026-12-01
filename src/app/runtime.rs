@@ -105,16 +105,21 @@ impl App {
         self.handle_event(Event::Composed(res));
     }
 
-    /// スレッドから届いた結果をすべて反映する
-    pub fn pump(&mut self) {
+    /// スレッドから届いた結果をすべて反映する. 結果から外部コマンドを始めるときは Suspend を返す
+    pub fn pump(&mut self) -> Action {
+        let mut action = Action::None;
         while let Ok(ev) = self.rx.try_recv() {
-            self.handle_event(ev);
+            if let a @ (Action::Suspend { .. } | Action::Quit) = self.handle_event(ev) {
+                action = a;
+                break;
+            }
         }
+        action
     }
 
-    fn handle_event(&mut self, ev: Event) {
+    fn handle_event(&mut self, ev: Event) -> Action {
         let effects = update::handle_event(&mut self.state, ev);
-        self.perform(effects);
+        self.perform(effects)
     }
 
     /// Effect を順に実行する. Quit と Suspend は main への Action にする
@@ -132,6 +137,18 @@ impl App {
                 Effect::SuspendIn { cmd, dir } => action = Action::Suspend { cmd, dir },
                 Effect::ScanClaude => self.spawn(|p| Event::ClaudeScanned(p.claude.scan())),
                 Effect::FetchClaudeLive => self.spawn(|p| Event::ClaudeLive(p.claude.live())),
+                Effect::PrepareClaude { number, in_main } => {
+                    let main = self.state.dir.clone();
+                    self.spawn(move |p| {
+                        let dir = if in_main {
+                            Ok(main)
+                        } else {
+                            p.gh.pr_worktree(number)
+                        };
+                        let res = dir.and_then(|d| Ok((d, p.claude.new_session_id()?)));
+                        Event::ClaudePrepared { number, res }
+                    });
+                }
                 Effect::SaveClaudeLinks => {
                     if let Err(e) = self.ports.claude.save_links(&self.state.claude.links) {
                         self.state
@@ -292,8 +309,12 @@ impl App {
                             };
                             self.pending_compose = Some(path);
                         }
-                        Err(e) => self
-                            .handle_event(Event::Composed(Err(anyhow!("{}: {e}", path.display())))),
+                        Err(e) => {
+                            self.handle_event(Event::Composed(Err(anyhow!(
+                                "{}: {e}",
+                                path.display()
+                            ))));
+                        }
                     }
                 }
             }
@@ -543,6 +564,43 @@ mod tests {
         let mut calls = f.claude.calls.lock().unwrap().clone();
         calls.sort();
         assert_eq!(calls, ["live", "live", "scan", "scan"]);
+    }
+
+    /// `n` で用意した worktree と ID で, スレッドの結果から Claude Code を起動する
+    #[test]
+    fn claude_new_session_suspends_from_pump() {
+        use crate::app::event::Action;
+        use crate::app::state::ClaudeMenu;
+        let f = Fakes::default();
+        let mut a = app(&f);
+        let mut p = pr(1);
+        p.title = "直す".into();
+        a.state.push(ClaudeMenu::new(&p));
+        a.perform(vec![Effect::PrepareClaude {
+            number: 1,
+            in_main: false,
+        }]);
+        let ev =
+            a.rx.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        a.tx.send(ev).unwrap();
+        match a.pump() {
+            Action::Suspend { cmd, dir } => {
+                assert_eq!(cmd, ["claude", "--session-id", "new-id", "-n", "#1 直す"]);
+                assert_eq!(dir, PathBuf::from("/tmp/.claude/worktrees/pr-1"));
+            }
+            _ => panic!("Suspend にならない"),
+        }
+        assert_eq!(f.gh.calls(), vec!["pr_worktree 1"]);
+        assert!(
+            f.claude
+                .links
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_linked("", "new-id")
+        );
     }
 
     /// 紐づけは起動時に読み, 変えたら書く. 読めなければ書かない

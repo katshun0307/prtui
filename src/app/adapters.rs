@@ -93,6 +93,10 @@ impl Github for GhCli {
         gh::linear_review_url(&self.dir, &self.repo, number)
     }
 
+    fn pr_worktree(&self, number: u64) -> Result<PathBuf> {
+        gh::pr_worktree(&self.dir, number)
+    }
+
     fn fetch_labels(&self) -> Result<Vec<Label>> {
         gh::fetch_labels(&self.dir, &self.repo)
     }
@@ -151,6 +155,10 @@ impl ClaudeLocal for ClaudeFiles {
 
     fn save_links(&self, links: &Links) -> Result<()> {
         claude::save_links(&self.repo, links)
+    }
+
+    fn new_session_id(&self) -> Result<String> {
+        claude::new_session_id()
     }
 }
 

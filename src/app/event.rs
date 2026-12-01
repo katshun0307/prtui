@@ -85,6 +85,11 @@ pub enum Event {
     ClaudeScanned(Result<Vec<ClaudeSession>>),
     /// 起動中の Claude Code のセッション. repo の外のものも含む
     ClaudeLive(Result<Vec<LiveSession>>),
+    /// PR #number の新しいセッションを始める dir と ID
+    ClaudePrepared {
+        number: u64,
+        res: Result<(PathBuf, String)>,
+    },
 }
 
 /// main への指示
@@ -205,6 +210,12 @@ pub enum Effect {
     FetchClaudeLive,
     /// PR とセッションの紐づけを書く
     SaveClaudeLinks,
+    /// PR #number の新しいセッションの dir と ID をスレッドで用意する.
+    /// in_main ならメイン checkout, そうでなければ PR の worktree (無ければ作る)
+    PrepareClaude {
+        number: u64,
+        in_main: bool,
+    },
 }
 
 /// watch を止める条件. 取り直した PR (open でなくなっていれば None) で判定する

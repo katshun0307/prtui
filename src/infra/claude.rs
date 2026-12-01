@@ -90,6 +90,27 @@ pub fn scan(dir: &Path, repo: &str) -> Result<Vec<ClaudeSession>> {
     Ok(index.into_values().filter_map(|i| i.session).collect())
 }
 
+/// 新しいセッションの ID. Claude Code の `--session-id` は UUID を求めるので, 乱数で version 4 の UUID を作る
+pub fn new_session_id() -> Result<String> {
+    let mut b = [0u8; 16];
+    std::io::Read::read_exact(&mut File::open("/dev/urandom")?, &mut b)?;
+    Ok(format_uuid(b))
+}
+
+fn format_uuid(mut b: [u8; 16]) -> String {
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
+}
+
 /// `$XDG_STATE_HOME/prtui/<owner>__<name>.claude.json`. XDG_STATE_HOME が無ければ `~/.local/state`.
 /// 手で付けた紐づけは作り直せないので, 読めなければ捨てるキャッシュとは別の場所に置く
 fn links_path(repo: &str) -> Option<PathBuf> {
@@ -370,6 +391,18 @@ mod tests {
         );
         assert_eq!(field_str(r#"{"cwd":"/a"}"#, "gitBranch"), None);
         assert_eq!(field_str(r#"{"cwd":"/a"#, "cwd"), None);
+    }
+
+    #[test]
+    fn uuid_v4_format() {
+        assert_eq!(
+            format_uuid([0xff; 16]),
+            "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        );
+        assert_eq!(format_uuid([0; 16]), "00000000-0000-4000-8000-000000000000");
+        let id = new_session_id().unwrap();
+        assert_eq!(id.len(), 36);
+        assert_ne!(id, new_session_id().unwrap());
     }
 
     #[test]

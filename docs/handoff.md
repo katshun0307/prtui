@@ -11,7 +11,7 @@
 - 対象 repo: 起動ディレクトリ (既定は cwd, `-C <dir>` で上書き) の repo. `gh repo view` で `owner/name` を取る
 - 対象 PR: open PR のうち author:@me または assignee:@me. GraphQL の `search` を 2 つ alias して 1 リクエストで取り, 番号で重複除去し, 更新日時の降順に並べる
 - stacked PR: `baseRefName` が一覧内の別 PR の `headRefName` になっていれば親子とみなし, 親の直後に子を並べてまとめる (`domain/stack.rs` の `group_stacks`). stack 同士は stack 内で最も新しい更新日時の降順. 親が一覧に無い PR (他人の PR の上に積んだものなど) は根として扱うので stack にならない. 枝分かれした stack は深さ優先で並べ, 段数は最も深い枝に合わせる
-- チェックアウト先: メイン checkout. worktree 内から起動しても `git rev-parse --git-common-dir` の親を対象にする. PR ごとの worktree は作らない (ユーザーの選択)
+- チェックアウト先: メイン checkout. worktree 内から起動しても `git rev-parse --git-common-dir` の親を対象にする. `Enter` の checkout では PR ごとの worktree は作らない (ユーザーの選択). 例外は Claude Code のセッション用の worktree で, `C` の選択画面の `n` で作る (2026-12-01. ユーザーの選択. 複数の PR のセッションを並べて動かすと, メイン checkout ではセッション同士がブランチを切り替え合うため)
 - チェックアウト: `gh pr checkout <n>`. 未コミットの変更 (untracked は除く) があれば実行しない. ローカルの同名ブランチが PR と分岐していると gh はブランチを切り替えた後に fast-forward できず失敗する (`Diverging branches` / `Not possible to fast-forward`. `domain/local.rs` の `is_diverged` で判定). このときはエラーの代わりにフッターで y/N を聞き, y なら `gh pr checkout --force <n>` でローカルブランチを PR の最新に reset する (2026-11-02 追加. ユーザーの指定). ローカルだけのコミットは消える (reflog には残る). `--force` でも未コミットの変更があれば実行しない. `--force` でも失敗したらもう聞かずにエラーを出す
 - main の取り込み: `u` キー. stacked PR では update-branch API が base (親のブランチ) を取り込むので, 確認プロンプトとメッセージに base 名を出す. base が main 以外のときは取り込み済みかを判定できないので常に確認を出す. GitHub の update-branch API (`PUT repos/{repo}/pulls/{n}/update-branch`) で remote ブランチに merge commit を作る. ローカルは触らない. `expected_head_sha` に取得時の head oid を渡し, その後に head が動いていれば GitHub が 422 で拒否する. コンフリクトしている PR (`mergeable == CONFLICTING`) では無効にする (ユーザーの指定). 実行前に y/N で確認する
 - PR の状態変更: `O` で open (Draft を外す, `gh pr ready`), `D` を 2 回で draft に戻す (`gh pr ready --undo`), `X` を 2 回で close (`gh pr close`). open は 1 キー, draft と close は 2 キーにする (ユーザーの指定). 1 回目でフッターに確認を出し, 同じキー以外を押すと取りやめる. 既に Draft の PR への draft と, Draft でない PR への open は何もしない. 実行はスレッドで行い, 終わったら再取得する
@@ -63,7 +63,7 @@
   - 紐づけのファイル: `$XDG_STATE_HOME/prtui/<owner>__<name>.claude.json` (無ければ `~/.local/state`). 読めなければ捨てるキャッシュとは別の場所に置く. 中身は `links` (手動の組) と `excluded` (外した組) で, どちらも PR を URL で, セッションを ID で持つ (ユーザーの指定). 手動は除外より強い. 外すと手動の組を消して除外に入れ, 紐づけ直すと除外を解く. 起動時に読み, 変えるたびに書く. 壊れていて読めなければフッターにエラーを出し, 上書きしないよう `a` と `x` を止める. jsonl に `pr-link` 行を追記する案は採らなかった. 起動中のセッションが書いている jsonl に追記すると行が混ざる恐れがあるため
   - 読むとき: 全件の取得 (`refresh`) と `C` で選択画面を開いたときと, 選択画面から再開して戻ったとき. 起動中のセッションは, repo にセッションがある間 5 秒ごとに読み直し, repo の下で一覧に無いセッションが起動していれば記録も読み直す
   - 一覧: `CC` 列に件数を出す. busy があれば yellow の `●n`, 他の起動中があれば cyan の `◐n`, 停止だけなら DIM. Devin 列の配色に合わせた. repo にセッションが 1 つも無ければ列を出さない
-  - 選択画面: 紐づくセッションを busy, 起動中, 停止の順に, その中を更新の新しい順に並べ, 状態, 更新, 根拠, 名前, 再開する場所 (メイン checkout なら `main`, それ以外は repo からの相対) を出す. 下にカーソルのセッションの最後の入力とブランチを出す. `Enter` でセッションの `cwd` で `claude --resume <id>` を Suspend で実行する. 起動中のセッションは再開しない (2 つのプロセスが同じ jsonl に書くため). `y` でセッション ID をコピー, `j`/`k` で移動, `Esc`/`q` で閉じる. `x` を 2 回でカーソルのセッションを外す. `a` で紐づけるセッションの選択画面を重ねて開く. 紐づいていない repo のセッションを更新の新しい順に並べ, 文字で名前, 最後の入力, ブランチ, ID を絞り込み (部分一致, 大文字小文字を無視), `Tab` で選んで `Enter` で紐づける. 何も選ばずに `Enter` ならカーソルのセッションを紐づける. 操作はラベルの選択画面と同じ
+  - 選択画面: 紐づくセッションを busy, 起動中, 停止の順に, その中を更新の新しい順に並べ, 状態, 更新, 根拠, 名前, 再開する場所 (メイン checkout なら `main`, それ以外は repo からの相対) を出す. 下にカーソルのセッションの最後の入力とブランチを出す. `Enter` でセッションの `cwd` で `claude --resume <id>` を Suspend で実行する. 起動中のセッションは再開しない (2 つのプロセスが同じ jsonl に書くため). `y` でセッション ID をコピー, `j`/`k` で移動, `Esc`/`q` で閉じる. `x` を 2 回でカーソルのセッションを外す. `n` で新しいセッションを始める. PR の head をメイン checkout で checkout 中ならメイン checkout で, そうでなければ PR の worktree `.claude/worktrees/pr-<n>` で始める. worktree が無ければ `git worktree add --detach` で作り, 中で `gh pr checkout <n>` する (fork の PR と未取得のブランチも gh が取るため). checkout に失敗したら作りかけの worktree を消してエラーを選択画面に出す. 既にあればそのまま使う. 用意はスレッドで行い, 終わったら prtui が作った UUID を手動で紐づけてから `claude --session-id <uuid> -n "#<n> <タイトル>"` を Suspend で実行する. ID を先に決めるのは, jsonl ができる前に紐づけを書けるようにするため. 用意の間に選択画面を閉じていれば起動しない. Claude Code の `-w` は PR のブランチではなく `worktree-<name>` という新しいブランチを作るので使わない. `a` で紐づけるセッションの選択画面を重ねて開く. 紐づいていない repo のセッションを更新の新しい順に並べ, 文字で名前, 最後の入力, ブランチ, ID を絞り込み (部分一致, 大文字小文字を無視), `Tab` で選んで `Enter` で紐づける. 何も選ばずに `Enter` ならカーソルのセッションを紐づける. 操作はラベルの選択画面と同じ
 - レビュータブ: 自分がレビューを依頼された PR とレビューした PR を別タブに並べる (2026-10-30 追加. 仕様はユーザーと質疑で決めた)
   - 対象: open PR のうち `review-requested:@me` か `reviewed-by:@me` に当たるもの. どちらも `-author:@me` を付けて自分の PR を除く. `review-requested` はチーム宛ての依頼も拾う (`user-review-requested` にしなかったのはユーザーの選択). `reviewed-by` はコメントだけ残した PR も拾う. Draft も出す
   - 取得: `QUERY_REVIEW` で 2 つの alias と `viewer { login }` を 1 リクエストで取り, 依頼中側を先に見て番号で重複を除く. 自分タブとは別スレッドで, 取るのは同じタイミング (起動時, 5 分ごと, `r`). 失敗は一覧のタイトルに赤で出し, フッターには出さない. キャッシュは同じファイルの `reviews` に取得時刻と一緒に入れる
@@ -193,6 +193,7 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 
 ## 未確認
 
+- `C` の選択画面の `n` で実際に Claude Code を起動すること. 実際のセッションができるので試していない. worktree の作成 (`git worktree add --detach` と中での `gh pr checkout`) と削除は omni-hub の #8600 で手で同じコマンドを実行して確かめた. キーから Suspend までは update と runtime のテストでだけ確かめた
 - `C` の選択画面の `Enter` で実際に `claude --resume` を実行し, 戻った後に読み直すこと. 実際のセッションの jsonl に行が足されるので試していない. キーから Suspend と戻った後の読み直しまでは update と runtime のテストで, 一覧と選択画面の表示は omni-hub で tmux で確かめた
 
 - `M` で実際にマージすること. 自分の PR がマージされるので試していない. 非同期のマージ API の argv と応答の解析は単体テストで, キーから Effect と反映待ちまでは update と runtime のテストでだけ確かめた. `GET .../merge-async/{uuid}` は版ヘッダの有無どちらでも path が通る (存在しない uuid で 404 と async merge の `documentation_url` が返る) ことを omni-hub で確かめた. `PUT` は試していない. merge queue のある repo で `merge_method` を送ると断られないか (API の説明では `merge_method` は直接マージだけに効く), stack の途中の PR をマージしたときの一覧の更新は未確認. `gh repo view --json` のマージ設定の 4 つのフィールドは cli/cli で実際に返ることを確かめた
@@ -225,6 +226,7 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 ## 気付いている課題
 
 - Claude Code のセッションの branch での紐づけは, メイン checkout で別の作業中に PR のブランチを触ったセッションも拾う. omni-hub では #8587 に別件のセッションが 2 件出た. `x` で 1 件ずつ外すしかない
+- `n` で作った PR の worktree は PR が閉じても消さない. 掃除は `git worktree remove` で手で行う
 - Claude Code のセッションの手動の紐づけと除外は, セッションの jsonl が消えても残る. Claude Code は古い jsonl を消す (既定で 30 日) ので, 紐づけのファイルには表示されない組が溜まる. 害は無いので掃除していない
 - update-branch の反映を 20 秒 (2 秒 × 10 回) 待っても head が動かなければ, その時点の結果を出して止める. そのときは main 列が古いままになるので `r` で取り直す
 - 1 件の取り直しと全件取得が並行すると, 後に届いた方で上書きされる. 全件取得が操作前の状態を返すと一時的に古く見える (次の取得で直る)

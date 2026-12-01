@@ -37,6 +37,7 @@ fn fetched_list(list: &mut PrList, res: anyhow::Result<Vec<Pr>>) -> Vec<Effect> 
 
 pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
     match ev {
+        Event::ClaudePrepared { number, res } => claude::prepared(state, number, res),
         Event::ClaudeScanned(res) => {
             state.claude.scanning = false;
             match res {

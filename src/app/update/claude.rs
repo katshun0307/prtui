@@ -3,6 +3,8 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::event::Effect;
+use std::path::PathBuf;
+
 use chrono::Utc;
 
 use super::picker::{self, advance};
@@ -82,9 +84,72 @@ pub fn claude_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             }
         }
         KeyCode::Char('x') => return unlink(state, confirm),
+        KeyCode::Char('n') if !ctrl => return prepare(state),
         _ => {}
     }
     vec![]
+}
+
+/// 新しいセッションを始める. PR の head をメイン checkout で checkout 中ならメイン checkout で,
+/// そうでなければ PR の worktree で始める. 複数の PR のセッションを並べて動かしても作業ツリーを取り合わないため.
+/// worktree の用意はスレッドで行い, 結果の `Event::ClaudePrepared` で紐づけてから Claude Code を起動する
+fn prepare(state: &mut AppState) -> Vec<Effect> {
+    if !links_writable(state) {
+        return vec![];
+    }
+    let current = state.local.current_branch.clone();
+    let Some(menu) = state.claude_menu_mut() else {
+        return vec![];
+    };
+    if menu.preparing {
+        return vec![];
+    }
+    menu.preparing = true;
+    vec![Effect::PrepareClaude {
+        number: menu.number,
+        in_main: menu.head == current,
+    }]
+}
+
+/// 新しいセッションの dir と ID が用意できた. 選択画面を閉じていれば起動しない (他の操作に移ったため)
+pub fn prepared(
+    state: &mut AppState,
+    number: u64,
+    res: anyhow::Result<(PathBuf, String)>,
+) -> Vec<Effect> {
+    let Some(menu) = state.claude_menu_mut().filter(|m| m.number == number) else {
+        if let Ok((dir, _)) = res {
+            state.info(format!(
+                "#{number} のセッションの場所を用意した: {}",
+                dir.display()
+            ));
+        }
+        return vec![];
+    };
+    menu.preparing = false;
+    let (dir, id) = match res {
+        Ok(v) => v,
+        Err(e) => {
+            menu.error = Some(format!("{e:#}"));
+            return vec![];
+        }
+    };
+    let name = format!("#{number} {}", menu.title).trim_end().to_string();
+    let url = menu.url.clone();
+    state.claude.links.link(&url, &id, Utc::now());
+    vec![
+        Effect::SaveClaudeLinks,
+        Effect::SuspendIn {
+            cmd: vec![
+                "claude".into(),
+                "--session-id".into(),
+                id,
+                "-n".into(),
+                name,
+            ],
+            dir,
+        },
+    ]
 }
 
 /// 紐づけのファイルが読めなかったときは, 空で上書きしないよう変更を止めてエラーを出す
@@ -468,5 +533,92 @@ mod tests {
         handle_key(&mut s, key('x'));
         assert!(handle_key(&mut s, key('x')).is_empty());
         assert_eq!(linked_ids(&s).len(), 2);
+    }
+
+    /// `n` は PR の head を checkout 中でなければ worktree を用意し, 用意できたら紐づけてから起動する
+    #[test]
+    fn new_session_in_worktree() {
+        let mut s = opened();
+        assert_eq!(
+            handle_key(&mut s, key('n')),
+            vec![Effect::PrepareClaude {
+                number: 1,
+                in_main: false
+            }]
+        );
+        // 用意している間は出し直さない
+        assert!(handle_key(&mut s, key('n')).is_empty());
+        let dir = PathBuf::from("/tmp/.claude/worktrees/pr-1");
+        assert_eq!(
+            handle_event(
+                &mut s,
+                Event::ClaudePrepared {
+                    number: 1,
+                    res: Ok((dir.clone(), "new-id".into())),
+                }
+            ),
+            vec![
+                Effect::SaveClaudeLinks,
+                Effect::SuspendIn {
+                    cmd: vec![
+                        "claude".into(),
+                        "--session-id".into(),
+                        "new-id".into(),
+                        "-n".into(),
+                        "#1".into()
+                    ],
+                    dir,
+                }
+            ]
+        );
+        assert!(!s.claude_menu().unwrap().preparing);
+        assert!(s.claude.links.is_linked("", "new-id"));
+    }
+
+    #[test]
+    fn new_session_in_main_when_checked_out() {
+        let mut s = opened();
+        s.local.current_branch = "b1".into();
+        assert_eq!(
+            handle_key(&mut s, key('n')),
+            vec![Effect::PrepareClaude {
+                number: 1,
+                in_main: true
+            }]
+        );
+    }
+
+    #[test]
+    fn new_session_failure_and_closed_menu() {
+        let mut s = opened();
+        handle_key(&mut s, key('n'));
+        let effects = handle_event(
+            &mut s,
+            Event::ClaudePrepared {
+                number: 1,
+                res: Err(anyhow::anyhow!("already used by worktree")),
+            },
+        );
+        assert!(effects.is_empty());
+        let menu = s.claude_menu().unwrap();
+        assert!(!menu.preparing);
+        assert_eq!(menu.error.as_deref(), Some("already used by worktree"));
+
+        // 閉じた後に届いたら起動せず, 用意した場所だけ知らせる
+        handle_key(&mut s, key('n'));
+        handle_key(&mut s, key('q'));
+        let effects = handle_event(
+            &mut s,
+            Event::ClaudePrepared {
+                number: 1,
+                res: Ok(("/tmp/w".into(), "id".into())),
+            },
+        );
+        assert!(effects.is_empty());
+        assert!(!s.claude.links.is_linked("", "id"));
+        assert_eq!(
+            s.message.as_ref().unwrap().text,
+            "#1 のセッションの場所を用意した: /tmp/w"
+        );
     }
 }
