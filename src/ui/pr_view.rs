@@ -9,6 +9,7 @@ use super::{DIM, SELECTED_BG};
 use crate::app::{AppState, PrPage, PrView};
 use crate::domain::conversation::{Comment, Conversation, Entry, Verdict, tidy_body};
 use crate::domain::diff::{Diff, DiffLine, FileDiff, FileStatus, LineKind, Row};
+use crate::domain::markdown::{Mark, highlight};
 
 /// PR ビュー (説明とコメントか diff) を全画面に描く. scroll の上限と欄の高さを `PrView` に書く
 pub(super) fn draw_pr_view(f: &mut Frame, state: &mut AppState) {
@@ -313,31 +314,44 @@ fn rule(title: Vec<Span<'static>>, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-/// markdown の本文を行にする. 見出しは bold, 引用とコードブロックの囲みは DIM.
-/// コードブロックの中は見出しや引用として扱わない
+/// markdown の本文を行にする. 文字は変えず, 記法の種類ごとに `md_style` の色を付ける
 fn body_lines(body: &str, indent: &str) -> Vec<Line<'static>> {
-    let mut in_code = false;
-    tidy_body(body)
-        .lines()
-        .map(|l| {
-            let text = format!("{indent}{l}");
-            let trimmed = l.trim_start();
-            if trimmed.starts_with("```") {
-                in_code = !in_code;
-                return Line::from(Span::raw(text).fg(DIM));
+    highlight(&tidy_body(body))
+        .into_iter()
+        .map(|marked| {
+            let mut spans = vec![];
+            if !indent.is_empty() {
+                spans.push(Span::raw(indent.to_string()));
             }
-            if in_code {
-                return Line::from(text);
-            }
-            if trimmed.starts_with('#') {
-                Line::from(Span::raw(text).bold())
-            } else if trimmed.starts_with('>') {
-                Line::from(Span::raw(text).fg(DIM))
-            } else {
-                Line::from(text)
-            }
+            spans.extend(
+                marked
+                    .into_iter()
+                    .map(|(m, t)| Span::styled(t.to_string(), md_style(m))),
+            );
+            Line::from(spans)
         })
         .collect()
+}
+
+/// 本文の markdown の配色. 意味は `ui/mod.rs` 先頭のコメントにある
+fn md_style(m: Mark) -> Style {
+    let s = Style::new();
+    match m {
+        Mark::Plain => s,
+        Mark::Heading => s.cyan().bold(),
+        Mark::ListMarker => s.cyan(),
+        Mark::LinkText | Mark::Url => s.cyan().underlined(),
+        Mark::CodeSpan | Mark::CodeBlock => s.magenta(),
+        Mark::Strong => s.bold(),
+        Mark::Emphasis => s.italic(),
+        Mark::Strike => s.fg(DIM).crossed_out(),
+        Mark::Mention => s.bold(),
+        Mark::TaskOpen => s.yellow(),
+        Mark::TaskDone => s.green(),
+        Mark::Quote | Mark::Fence | Mark::LinkUrl | Mark::Rule | Mark::TableSep | Mark::Html => {
+            s.fg(DIM)
+        }
+    }
 }
 
 /// 送信中, レビューの選択, 取り直し中, エラー, 操作の結果, キー一覧の順に優先する
@@ -413,13 +427,13 @@ fn footer_line(view: &PrView) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use chrono::DateTime;
-    use ratatui::style::{Color, Modifier};
+    use ratatui::style::Color;
 
     use super::*;
 
     #[test]
     fn body_lines_styles_markdown() {
-        let body = "# 概要\n> 引用\n```\n# コード\n```\n本文<!-- x -->";
+        let body = "# 概要\n> 引用\n```\n# コード\n```\n- [ ] `a` と **b**<!-- x -->";
         let lines = body_lines(body, "  ");
         let texts: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         assert_eq!(
@@ -430,16 +444,32 @@ mod tests {
                 "  ```",
                 "  # コード",
                 "  ```",
-                "  本文"
+                "  - [ ] `a` と **b**"
             ]
         );
-        let style = |i: usize| lines[i].spans[0].style;
-        assert!(style(0).add_modifier.contains(Modifier::BOLD));
-        assert_eq!(style(1).fg, Some(DIM));
-        assert_eq!(style(2).fg, Some(DIM));
+        // 字下げは色を付けない別の span にする
+        let style = |i: usize, j: usize| lines[i].spans[j].style;
+        assert_eq!(style(0, 0), Style::new());
+        assert_eq!(style(0, 1), Style::new().cyan().bold());
+        assert_eq!(style(1, 1).fg, Some(DIM));
+        assert_eq!(style(2, 1).fg, Some(DIM));
         // コードブロックの中は見出しにしない
-        assert!(!style(3).add_modifier.contains(Modifier::BOLD));
-        assert_eq!(style(3).fg, None);
+        assert_eq!(style(3, 1), Style::new().magenta());
+        let spans: Vec<(&str, Style)> = lines[5].spans[1..]
+            .iter()
+            .map(|s| (s.content.as_ref(), s.style))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                ("- ", Style::new().cyan()),
+                ("[ ]", Style::new().yellow()),
+                (" ", Style::new()),
+                ("`a`", Style::new().magenta()),
+                (" と ", Style::new()),
+                ("**b**", Style::new().bold()),
+            ]
+        );
     }
 
     #[test]

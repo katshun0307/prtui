@@ -43,6 +43,13 @@ use table::draw_table;
 ///   error は red, 終わった exit と unknown は DIM. archived の session は status によらず DIM
 /// - 発言者: Devin は magenta bold, 自分側 (user) は cyan bold. 時刻は DIM
 ///
+/// PR ビューの本文の markdown (文字は変えずに記法ごとに色を付ける)
+/// - cyan: 見出し (bold), 箇条書きの印, リンクの文字と URL (下線). 本文の構造と飛び先
+/// - magenta: インラインコードとコードブロックの中
+/// - yellow / green: 未完了 `[ ]` / 完了 `[x]` のタスク. 上の「対応が要る」「問題なし」と同じ意味
+/// - bold: 強調と `@mention`. italic: 斜体. 取り消し線は DIM に線を引く
+/// - DIM: 引用, コードブロックの囲み, リンクの `(url)`, 水平線, 表の `|`, HTML のタグ
+///
 /// ラベル (詳細欄と選択画面) の名前の前の ● は GitHub で設定したラベルの色をそのまま 24bit 色で出す.
 /// 上の配色の意味とは別で, GitHub の画面と見比べるためのもの
 ///
@@ -848,7 +855,7 @@ mod tests {
         Conversation::new(
             "katshun".into(),
             days_ago(3),
-            "<!-- テンプレート -->\n## 概要\n土台を足す\n\n```rust\n# not heading\n```\n> 引用"
+            "<!-- テンプレート -->\n## 概要\n- [x] `Foo` を **足す**\n\n```rust\n# not heading\n```\n> 引用"
                 .into(),
             vec![
                 Entry::Comment(comment("bob", days_ago(2), "見ます")),
