@@ -54,6 +54,7 @@
   - 会話ビュー (`v`): 全画面でメッセージを古い順に並べる (Devin は magenta, 自分側は cyan). 開いている間は 5 秒おきに取り直し, 末尾を見ていれば追従する. `j`/`k`, `Ctrl-d`/`Ctrl-u`, `g`/`G` でスクロール. `i` で 1 行入力 (Enter 送信, Esc でやめる. `←`/`→` と `Home`/`End` (`C-b`/`C-f`, `C-a`/`C-e`) で入力位置を動かし, 文字はそこに挿す. `Delete` で入力位置の文字を消す. 入力位置の文字は反転で出す. 長い入力は折り返して入力欄を伸ばし, 画面の半分を超えたら入力位置の行を見せる), `e` で TUI を止めて `${VISUAL:-${EDITOR:-vi}}` を開き, 0 で終われば送信する (非 0 は取りやめ). `o` で session を Devin の web で開く. `r` ですぐ取り直す. `Esc`/`q` で一覧に戻る (送信中は無視)
   - 送信は status で制限しない (suspended は送信で再開する). API のエラー (409 / 410 など) は会話ビューのフッターに出す. 書きかけは送信が成功するまで残し, 失敗後に `i` か `e` で直せる
   - HTTP は crate を足さず `curl` を呼ぶ. token は argv に載せず `curl --config -` で stdin から渡す (`ps` に出さないため)
+- Claude Code のセッション: `C` で選択中の PR に紐づくローカルの Claude Code のセッションを再開する (2026-12-01 追加. ユーザーの指定. どのタブでも使える). 今は `claude --from-pr <PR の URL>` を Suspend で実行するだけで, 紐づきは Claude Code が jsonl に書く `pr-link` 行で Claude Code 自身が引く. 番号でなく URL を渡すのは, Claude Code が番号を cwd の repo の PR として解釈するため. 1 つの PR に複数のセッションがあれば Claude Code の選択画面が出る
 - レビュータブ: 自分がレビューを依頼された PR とレビューした PR を別タブに並べる (2026-10-30 追加. 仕様はユーザーと質疑で決めた)
   - 対象: open PR のうち `review-requested:@me` か `reviewed-by:@me` に当たるもの. どちらも `-author:@me` を付けて自分の PR を除く. `review-requested` はチーム宛ての依頼も拾う (`user-review-requested` にしなかったのはユーザーの選択). `reviewed-by` はコメントだけ残した PR も拾う. Draft も出す
   - 取得: `QUERY_REVIEW` で 2 つの alias と `viewer { login }` を 1 リクエストで取り, 依頼中側を先に見て番号で重複を除く. 自分タブとは別スレッドで, 取るのは同じタイミング (起動時, 5 分ごと, `r`). 失敗は一覧のタイトルに赤で出し, フッターには出さない. キャッシュは同じファイルの `reviews` に取得時刻と一緒に入れる

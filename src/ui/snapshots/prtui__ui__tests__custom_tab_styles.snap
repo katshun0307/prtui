@@ -85,7 +85,7 @@ expression: styles(&term)
 29 117 " Devin  " fg=Indexed(245)
 29 125 "V" fg=Cyan
 29 126 " Devin Review  " fg=Indexed(245)
-29 141 "t" fg=Cyan
-29 142 " Draft のみ  " fg=Indexed(245)
-29 155 "r" fg=Cyan
-29 156 " 更" fg=Indexed(245)
+29 141 "C" fg=Cyan
+29 142 " Claude  " fg=Indexed(245)
+29 151 "t" fg=Cyan
+29 152 " Draft " fg=Indexed(245)

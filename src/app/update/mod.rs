@@ -189,6 +189,13 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Char('l') => open_linear(state),
         KeyCode::Char('L') => open_linear_review(state),
         KeyCode::Char('v') => chat::open_chat(state),
+        // PR に紐づく Claude Code のセッションを再開する. 紐づきは Claude Code の pr-link で引く.
+        // 番号だと Claude Code が cwd の repo で解釈するので URL を渡す
+        KeyCode::Char('C') => state
+            .selected()
+            .map(|p| Effect::Suspend(vec!["claude".into(), "--from-pr".into(), p.url.clone()]))
+            .into_iter()
+            .collect(),
         KeyCode::Char('p') => pr_view::open_pr_view(state),
         KeyCode::Char('V') if state.tab.is_readonly() => state
             .selected()
@@ -600,6 +607,20 @@ mod tests {
                 "pr".into(),
                 "diff".into(),
                 "7".into()
+            ])]
+        );
+    }
+
+    #[test]
+    fn claude_resumes_by_pr_url() {
+        let mut s = state(vec![pr(7)]);
+        let url = s.selected().unwrap().url.clone();
+        assert_eq!(
+            handle_key(&mut s, key('C')),
+            vec![Effect::Suspend(vec![
+                "claude".into(),
+                "--from-pr".into(),
+                url
             ])]
         );
     }
