@@ -8,6 +8,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 use crate::domain::cache::Cache;
+use crate::domain::claude::{ClaudeSession, LiveSession};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -65,6 +66,14 @@ pub trait Devin: Send + Sync + 'static {
     fn send_message(&self, cfg: &DevinConfig, id: &str, text: &str) -> Result<DevinSession>;
 }
 
+/// ローカルの Claude Code の記録. repo のメイン checkout と repo 名は実装が持つ
+pub trait ClaudeLocal: Send + Sync + 'static {
+    /// repo のセッション
+    fn scan(&self) -> Result<Vec<ClaudeSession>>;
+    /// 起動中のセッション. repo の外のものも含む
+    fn live(&self) -> Result<Vec<LiveSession>>;
+}
+
 /// PR 一覧のキャッシュ
 pub trait CacheStore: Send + Sync + 'static {
     /// 無い, 読めないときは None
@@ -83,6 +92,7 @@ pub struct Ports {
     pub gh: Arc<dyn Github>,
     pub git: Arc<dyn Git>,
     pub devin: Arc<dyn Devin>,
+    pub claude: Arc<dyn ClaudeLocal>,
     pub cache: Arc<dyn CacheStore>,
     pub desktop: Arc<dyn Desktop>,
 }
@@ -117,8 +127,9 @@ pub(crate) mod fake {
     use anyhow::{Result, anyhow};
     use chrono::{DateTime, Utc};
 
-    use super::{CacheStore, Desktop, Devin, Git, Github, Ports};
+    use super::{CacheStore, ClaudeLocal, Desktop, Devin, Git, Github, Ports};
     use crate::domain::cache::Cache;
+    use crate::domain::claude::{ClaudeSession, LiveSession};
     use crate::domain::conversation::{Conversation, ReviewAction};
     use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
     use crate::domain::diff::Diff;
@@ -346,6 +357,34 @@ pub(crate) mod fake {
         }
     }
 
+    pub struct FakeClaude {
+        pub calls: Mutex<Vec<String>>,
+        pub sessions: Mutex<Result<Vec<ClaudeSession>, String>>,
+        pub live: Mutex<Result<Vec<LiveSession>, String>>,
+    }
+
+    impl Default for FakeClaude {
+        fn default() -> Self {
+            Self {
+                calls: Mutex::default(),
+                sessions: Mutex::new(Ok(vec![])),
+                live: Mutex::new(Ok(vec![])),
+            }
+        }
+    }
+
+    impl ClaudeLocal for FakeClaude {
+        fn scan(&self) -> Result<Vec<ClaudeSession>> {
+            self.calls.lock().unwrap().push("scan".into());
+            cloned(&self.sessions)
+        }
+
+        fn live(&self) -> Result<Vec<LiveSession>> {
+            self.calls.lock().unwrap().push("live".into());
+            cloned(&self.live)
+        }
+    }
+
     /// ファイルの代わりにメモリに持つキャッシュ
     #[derive(Default)]
     pub struct MemCache {
@@ -400,6 +439,7 @@ pub(crate) mod fake {
         pub gh: Arc<FakeGh>,
         pub git: Arc<FakeGit>,
         pub devin: Arc<FakeDevin>,
+        pub claude: Arc<FakeClaude>,
         pub cache: Arc<MemCache>,
         pub desktop: Arc<FakeDesktop>,
     }
@@ -410,6 +450,7 @@ pub(crate) mod fake {
                 gh: self.gh.clone(),
                 git: self.git.clone(),
                 devin: self.devin.clone(),
+                claude: self.claude.clone(),
                 cache: self.cache.clone(),
                 desktop: self.desktop.clone(),
             }

@@ -56,12 +56,13 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> Result<()> {
         {
             match app.handle_key(key) {
                 Action::Quit => return Ok(()),
-                Action::Suspend(cmd) => {
+                Action::Suspend { cmd, dir } => {
                     ratatui::restore();
                     let status = Command::new(&cmd[0])
                         .args(&cmd[1..])
-                        .current_dir(&app.state.dir)
-                        .status();
+                        .current_dir(&dir)
+                        .status()
+                        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", cmd[0])));
                     terminal = ratatui::init();
                     app.resumed(status);
                 }

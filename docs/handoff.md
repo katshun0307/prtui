@@ -54,7 +54,15 @@
   - 会話ビュー (`v`): 全画面でメッセージを古い順に並べる (Devin は magenta, 自分側は cyan). 開いている間は 5 秒おきに取り直し, 末尾を見ていれば追従する. `j`/`k`, `Ctrl-d`/`Ctrl-u`, `g`/`G` でスクロール. `i` で 1 行入力 (Enter 送信, Esc でやめる. `←`/`→` と `Home`/`End` (`C-b`/`C-f`, `C-a`/`C-e`) で入力位置を動かし, 文字はそこに挿す. `Delete` で入力位置の文字を消す. 入力位置の文字は反転で出す. 長い入力は折り返して入力欄を伸ばし, 画面の半分を超えたら入力位置の行を見せる), `e` で TUI を止めて `${VISUAL:-${EDITOR:-vi}}` を開き, 0 で終われば送信する (非 0 は取りやめ). `o` で session を Devin の web で開く. `r` ですぐ取り直す. `Esc`/`q` で一覧に戻る (送信中は無視)
   - 送信は status で制限しない (suspended は送信で再開する). API のエラー (409 / 410 など) は会話ビューのフッターに出す. 書きかけは送信が成功するまで残し, 失敗後に `i` か `e` で直せる
   - HTTP は crate を足さず `curl` を呼ぶ. token は argv に載せず `curl --config -` で stdin から渡す (`ps` に出さないため)
-- Claude Code のセッション: `C` で選択中の PR に紐づくローカルの Claude Code のセッションを再開する (2026-12-01 追加. ユーザーの指定. どのタブでも使える). 今は `claude --from-pr <PR の URL>` を Suspend で実行するだけで, 紐づきは Claude Code が jsonl に書く `pr-link` 行で Claude Code 自身が引く. 番号でなく URL を渡すのは, Claude Code が番号を cwd の repo の PR として解釈するため. 1 つの PR に複数のセッションがあれば Claude Code の選択画面が出る
+- Claude Code のセッション: PR にローカルの Claude Code のセッションを 1:n で紐づけ, `C` の選択画面から再開する (2026-12-01 追加. ユーザーの指定. どのタブでも使える). 設計はユーザーと質疑で決めた
+  - 読む記録: Claude Code が `~/.claude/projects/<cwd の英数字以外を - にした名前>/<id>.jsonl` に書く行 (`$CLAUDE_CONFIG_DIR` があればその下). 公開された仕様ではないので, 知らない行は無視する. メイン checkout の名前で前方一致する dir を全部読む. `.claude/worktrees/<name>` で始めたセッションは別の dir に入るため. 読んだ後, 最初の `cwd` がメイン checkout の下にあるものだけ残す (似た名前の別 repo を除く)
+  - 抜き出す値: 最初の `cwd` (再開する dir), `custom-title` か `ai-title` (名前), `last-prompt`, 会話の行の `gitBranch` (`HEAD` を除く) と `worktree-state` の `worktreeBranch`, `pr-link` 行の `prUrl`. 会話の行は大きいので serde で読まず, `"cwd":"` と `"gitBranch":"` の値だけを文字列で切り出す. メタデータの行は `{"type":"<種類>"` で始まる行だけを serde で読む
+  - index: `~/.cache/prtui/<owner>__<name>.claude-index.json` に jsonl ごとの mtime, size, 抜き出した値を持ち, 変わったファイルだけを読み直す. 捨てても作り直せる. omni-hub (659MB) で初回の読み込みは約 0.5 秒だった
+  - 起動中: `~/.claude/sessions/<pid>.json` の `sessionId`, `cwd`, `status` (`busy`, `idle`, `shell` を確認). 異常終了で残ったファイルを除くため, `TZ=UTC ps -o pid=,lstart=` で pid が生きていて開始時刻が `procStart` と一致するものだけを起動中とする
+  - 紐づけの根拠: `prUrl` が PR の URL と一致すれば PR, セッションのブランチに PR の head があれば branch. 番号ではなく URL で比べるので, 別の repo の同じ番号の PR は混ざらない. branch はメイン checkout で別の作業中に PR のブランチを触ったセッションも拾う
+  - 読むとき: 全件の取得 (`refresh`) と `C` で選択画面を開いたときと, 選択画面から再開して戻ったとき. 起動中のセッションは, repo にセッションがある間 5 秒ごとに読み直し, repo の下で一覧に無いセッションが起動していれば記録も読み直す
+  - 一覧: `CC` 列に件数を出す. busy があれば yellow の `●n`, 他の起動中があれば cyan の `◐n`, 停止だけなら DIM. Devin 列の配色に合わせた. repo にセッションが 1 つも無ければ列を出さない
+  - 選択画面: 紐づくセッションを busy, 起動中, 停止の順に, その中を更新の新しい順に並べ, 状態, 更新, 根拠, 名前, 再開する場所 (メイン checkout なら `main`, それ以外は repo からの相対) を出す. 下にカーソルのセッションの最後の入力とブランチを出す. `Enter` でセッションの `cwd` で `claude --resume <id>` を Suspend で実行する. 起動中のセッションは再開しない (2 つのプロセスが同じ jsonl に書くため). `y` でセッション ID をコピー, `j`/`k` で移動, `Esc`/`q` で閉じる
 - レビュータブ: 自分がレビューを依頼された PR とレビューした PR を別タブに並べる (2026-10-30 追加. 仕様はユーザーと質疑で決めた)
   - 対象: open PR のうち `review-requested:@me` か `reviewed-by:@me` に当たるもの. どちらも `-author:@me` を付けて自分の PR を除く. `review-requested` はチーム宛ての依頼も拾う (`user-review-requested` にしなかったのはユーザーの選択). `reviewed-by` はコメントだけ残した PR も拾う. Draft も出す
   - 取得: `QUERY_REVIEW` で 2 つの alias と `viewer { login }` を 1 リクエストで取り, 依頼中側を先に見て番号で重複を除く. 自分タブとは別スレッドで, 取るのは同じタイミング (起動時, 5 分ごと, `r`). 失敗は一覧のタイトルに赤で出し, フッターには出さない. キャッシュは同じファイルの `reviews` に取得時刻と一緒に入れる
@@ -136,6 +144,7 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 - Reviewer: 承認 ✓n (green), 変更要求 ✗n (red), 依頼中 ●n (yellow), コメントのみ ✎n (DIM) の人数. `reviewRequests` (依頼中) と `latestReviews` (各人の最新レビュー) から作る. 承認後に再依頼された人は依頼中として数える. author 自身, Bot (`latestReviews` の author の `__typename` が `Bot`. devin-ai-integration など), DISMISSED, PENDING は除く. Bot は GitHub の Reviewers 欄に出ないため. コメントのみの人は ✎n で別に数え, 承認・変更要求・依頼中が居なければ「未設定」を前に付ける (例 `未設定 ✎2`).「未設定」は Draft なら DIM, それ以外は yellow. 詳細欄の `reviewers:` 行に名前と状態を全員分出す. Review 列 (`reviewDecision`) が `-` の repo でも誰に頼んでいて誰が承認したかが分かるように足した
 - Local: ローカルの同名ブランチの oid が PR の head と一致すれば「最新」, 違えば「差分あり」. 現在のブランチに ● を付ける
 - Devin: PR に紐づく最新の Devin session の status. 複数なら `×n`. Devin を設定していなければ空
+- CC: PR に紐づく Claude Code のセッションの件数と状態. repo にセッションが無ければ列ごと出さない
 
 ## 確認済み
 
@@ -183,6 +192,8 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 
 ## 未確認
 
+- `C` の選択画面の `Enter` で実際に `claude --resume` を実行し, 戻った後に読み直すこと. 実際のセッションの jsonl に行が足されるので試していない. キーから Suspend と戻った後の読み直しまでは update と runtime のテストで, 一覧と選択画面の表示は omni-hub で tmux で確かめた
+
 - `M` で実際にマージすること. 自分の PR がマージされるので試していない. 非同期のマージ API の argv と応答の解析は単体テストで, キーから Effect と反映待ちまでは update と runtime のテストでだけ確かめた. `GET .../merge-async/{uuid}` は版ヘッダの有無どちらでも path が通る (存在しない uuid で 404 と async merge の `documentation_url` が返る) ことを omni-hub で確かめた. `PUT` は試していない. merge queue のある repo で `merge_method` を送ると断られないか (API の説明では `merge_method` は直接マージだけに効く), stack の途中の PR をマージしたときの一覧の更新は未確認. `gh repo view --json` のマージ設定の 4 つのフィールドは cli/cli で実際に返ることを確かめた
 
 - `R` の選択画面から実際に依頼し, 再依頼で Reviewer 列が依頼中に戻ること. `gh pr edit --add-reviewer` は前の `RR` と同じ argv で, Effect から反映待ちまでは fake でだけ確かめた
@@ -212,6 +223,7 @@ runtime にも checkout の dirty チェック, watch の打ち切り, キャッ
 
 ## 気付いている課題
 
+- Claude Code のセッションの branch での紐づけは, メイン checkout で別の作業中に PR のブランチを触ったセッションも拾う. omni-hub では #8587 に別件のセッションが 2 件出た
 - update-branch の反映を 20 秒 (2 秒 × 10 回) 待っても head が動かなければ, その時点の結果を出して止める. そのときは main 列が古いままになるので `r` で取り直す
 - 1 件の取り直しと全件取得が並行すると, 後に届いた方で上書きされる. 全件取得が操作前の状態を返すと一時的に古く見える (次の取得で直る)
 - `差分あり` はローカルが遅れているのか進んでいるのかを区別しない

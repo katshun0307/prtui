@@ -8,6 +8,7 @@ use crate::domain::devin::{DevinSession, DevinStatus};
 use crate::domain::label::Label;
 
 mod chat;
+mod claude;
 mod copy;
 mod detail;
 pub mod format;
@@ -18,6 +19,7 @@ mod reviewer;
 mod table;
 
 use chat::draw_chat;
+use claude::draw_claude_menu;
 use copy::draw_copy_menu;
 use detail::detail_view;
 use format::ago;
@@ -41,6 +43,8 @@ use table::draw_table;
 /// Devin 列と会話ビュー
 /// - status: 動いている (new / claimed / running / resuming) は yellow, 返事待ちの suspended は cyan,
 ///   error は red, 終わった exit と unknown は DIM. archived の session は status によらず DIM
+/// - CC 列と Claude Code のセッションの選択画面も Devin に合わせ, busy は yellow, 他の起動中 (idle など) は cyan,
+///   停止は DIM
 /// - 発言者: Devin は magenta bold, 自分側 (user) は cyan bold. 時刻は DIM
 ///
 /// PR ビューの本文の markdown (文字は変えずに記法ごとに色を付ける)
@@ -111,6 +115,7 @@ pub fn draw(f: &mut Frame, state: &mut AppState) {
             Screen::Labels(_) => draw_label_menu(f, state, f.area()),
             Screen::Reviewers(_) => draw_reviewer_menu(f, state, f.area()),
             Screen::Merge(_) => draw_merge_menu(f, state, f.area()),
+            Screen::Claude(_) => draw_claude_menu(f, state, f.area()),
             Screen::Chat(_) | Screen::PrView(_) => {}
         }
     }
@@ -221,6 +226,9 @@ fn footer_line(state: &AppState) -> Line<'static> {
         Some(Screen::Reviewers(_)) => Some(
             " 文字で絞り込み  ↑↓ 移動  Tab 依頼する相手を選ぶ (組はメンバー全員)  Enter 依頼 (選んでいなければカーソルの項目)  Esc 閉じる",
         ),
+        Some(Screen::Claude(_)) => {
+            Some(" Enter 再開  j/k 移動  y セッション ID をコピー  Esc 閉じる")
+        }
         Some(Screen::PrView(_) | Screen::Chat(_)) | None => None,
     };
     if let Some(hint) = hint {
@@ -300,7 +308,8 @@ mod tests {
 
     use super::*;
     use crate::app::Tab;
-    use crate::app::{LabelMenu, MergeMenu, PrPage, PrView, ReviewerMenu};
+    use crate::app::{ClaudeMenu, LabelMenu, MergeMenu, PrPage, PrView, ReviewerMenu};
+    use crate::domain::claude::{ClaudeSession, LiveSession};
     use crate::domain::conversation::{Comment, Conversation, Entry, Verdict};
     use crate::domain::copy::copy_items;
     use crate::domain::devin::DevinConfig;
@@ -801,6 +810,72 @@ mod tests {
         s.tab = Tab::Review;
         out.push_str(&footer(&mut s));
         insta::assert_snapshot!(out);
+    }
+
+    /// #1 には busy のセッション (worktree) と停止中のセッション (pr-link) が, #2 には idle のセッションが紐づく.
+    /// 一覧の CC 列と, #1 の選択画面を出す
+    fn claude_state() -> AppState {
+        let mut s = state();
+        let session = |id: &str, at, branch: &str, cwd: &str| {
+            let mut c = ClaudeSession::fixture(id, 0);
+            c.updated_at = at;
+            c.cwd = PathBuf::from(cwd);
+            c.branches.insert(branch.into());
+            c
+        };
+        let mut busy = session(
+            "busy-1",
+            hours_ago(1),
+            "feat-a",
+            "/src/r/.claude/worktrees/pr-1",
+        );
+        busy.title = Some("review コメント対応".into());
+        busy.last_prompt = Some("指摘を直して push して".into());
+        let mut linked = session("link-1", days_ago(3), "other", "/src/r");
+        linked
+            .pr_urls
+            .insert("https://github.com/o/r/pull/1".into());
+        linked.last_prompt = Some("PR を作って".into());
+        let idle = session("idle-2", hours_ago(2), "feat-b", "/src/r");
+        s.claude.sessions = vec![linked, busy, idle];
+        let live = |id: &str, status: &str| LiveSession {
+            pid: 100,
+            session_id: id.into(),
+            cwd: PathBuf::from("/src/r"),
+            status: status.into(),
+        };
+        s.claude.live = vec![live("busy-1", "busy"), live("idle-2", "idle")];
+        s
+    }
+
+    #[test]
+    fn claude_menu() {
+        let mut s = claude_state();
+        let pr1 = s.pr(1).unwrap().clone();
+        s.push(ClaudeMenu::new(&pr1));
+        let term = terminal(&mut s);
+        insta::assert_snapshot!(screen(&term));
+    }
+
+    #[test]
+    fn claude_column_styles() {
+        let mut s = claude_state();
+        let term = terminal(&mut s);
+        let col: Vec<String> = styles(&term)
+            .lines()
+            .filter(|l| l.contains('●') || l.contains('◐'))
+            .map(String::from)
+            .collect();
+        insta::assert_snapshot!(col.join("\n"));
+    }
+
+    /// 紐づくセッションが無い PR では案内を出す
+    #[test]
+    fn claude_menu_empty() {
+        let mut s = claude_state();
+        let pr = s.pr(3).unwrap().clone();
+        s.push(ClaudeMenu::new(&pr));
+        insta::assert_snapshot!(screen(&terminal(&mut s)));
     }
 
     /// #2 は stack の 2 段目で base が feat-a. 既定の方法は squash

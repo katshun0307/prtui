@@ -5,6 +5,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use ratatui::widgets::{ListState, TableState};
 
+use crate::domain::claude::{ClaudeSession, Linked, LiveSession, sessions_for};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::copy::CopyItem;
 use crate::domain::devin::{DevinMessage, DevinSession, session_for};
@@ -224,6 +225,45 @@ pub struct MergeMenu {
     pub head_oid: String,
 }
 
+/// `C` で開く Claude Code のセッションの選択画面. どのタブの PR でも開けるので, 紐づけに使う値を写して持つ
+#[derive(Debug, Default)]
+pub struct ClaudeMenu {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub head: String,
+    /// 紐づくセッションの中の位置
+    pub list: ListState,
+    /// 選択画面の下に出すエラー
+    pub error: Option<String>,
+}
+
+impl ClaudeMenu {
+    pub fn new(pr: &Pr) -> Self {
+        Self {
+            number: pr.number,
+            title: pr.title.clone(),
+            url: pr.url.clone(),
+            head: pr.head_ref_name.clone(),
+            list: ListState::default().with_selected(Some(0)),
+            error: None,
+        }
+    }
+}
+
+/// ローカルの Claude Code のセッション
+#[derive(Debug, Default)]
+pub struct ClaudeState {
+    /// repo のセッション. 読み直すまでは前の内容を出す
+    pub sessions: Vec<ClaudeSession>,
+    /// 起動中のセッション
+    pub live: Vec<LiveSession>,
+    pub scanning: bool,
+    pub live_loading: bool,
+    /// 最後に起動中のセッションを読みに出した時刻
+    pub last_live: Option<Instant>,
+}
+
 /// 一覧の上に重ねて開く画面. `AppState::screens` に開いた順に積む.
 /// `Esc` は一番上を閉じて, その下の画面 (無ければ一覧) に戻る.
 /// 開くのは高々数個なので, 大きさの違う variant を Box に入れずに持つ
@@ -242,6 +282,8 @@ pub enum Screen {
     Reviewers(ReviewerMenu),
     /// `M` で開くマージの確認画面. ポップアップ
     Merge(MergeMenu),
+    /// `C` で開く Claude Code のセッションの選択画面. ポップアップ
+    Claude(ClaudeMenu),
 }
 
 impl Screen {
@@ -304,6 +346,7 @@ screen_accessors! {
     Labels: LabelMenu => label_menu, label_menu_mut, pop_label_menu;
     Reviewers: ReviewerMenu => reviewer_menu, reviewer_menu_mut, pop_reviewer_menu;
     Merge: MergeMenu => merge_menu, merge_menu_mut, pop_merge_menu;
+    Claude: ClaudeMenu => claude_menu, claude_menu_mut, pop_claude_menu;
 }
 
 /// 一覧のタブ
@@ -430,6 +473,7 @@ pub struct AppState {
     pub devin_sessions: Vec<DevinSession>,
     /// Devin session 一覧を取得中. PR の取得 (`loading`) とは独立
     pub sessions_loading: bool,
+    pub claude: ClaudeState,
 }
 
 impl AppState {
@@ -464,6 +508,7 @@ impl AppState {
             syncing: HashSet::new(),
             devin_sessions: Vec::new(),
             sessions_loading: false,
+            claude: ClaudeState::default(),
         }
     }
 
@@ -587,6 +632,23 @@ impl AppState {
     pub fn devin_for(&self, pr: &Pr) -> Option<(&DevinSession, usize)> {
         self.local.devin.as_ref()?;
         session_for(&self.devin_sessions, &pr.url)
+    }
+
+    /// PR に紐づく Claude Code のセッション
+    pub fn claude_for(&self, pr: &Pr) -> Vec<Linked<'_>> {
+        sessions_for(
+            &pr.url,
+            &pr.head_ref_name,
+            &self.claude.sessions,
+            &self.claude.live,
+        )
+    }
+
+    /// 選択画面に並べるセッション. 開いていなければ空
+    pub fn claude_choices(&self) -> Vec<Linked<'_>> {
+        self.claude_menu()
+            .map(|m| sessions_for(&m.url, &m.head, &self.claude.sessions, &self.claude.live))
+            .unwrap_or_default()
     }
 
     pub fn info(&mut self, text: String) {

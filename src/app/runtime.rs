@@ -82,6 +82,8 @@ impl App {
             if let Err(e) = status {
                 self.state.error(e.to_string());
             }
+            let effects = update::resumed(&mut self.state);
+            self.perform(effects);
             return;
         };
         let res = match status {
@@ -113,7 +115,15 @@ impl App {
         for effect in effects {
             match effect {
                 Effect::Quit => action = Action::Quit,
-                Effect::Suspend(cmd) => action = Action::Suspend(cmd),
+                Effect::Suspend(cmd) => {
+                    action = Action::Suspend {
+                        cmd,
+                        dir: self.state.dir.clone(),
+                    }
+                }
+                Effect::SuspendIn { cmd, dir } => action = Action::Suspend { cmd, dir },
+                Effect::ScanClaude => self.spawn(|p| Event::ClaudeScanned(p.claude.scan())),
+                Effect::FetchClaudeLive => self.spawn(|p| Event::ClaudeLive(p.claude.live())),
                 Effect::Fetch => {
                     self.spawn(|p| Event::Fetched(p.gh.fetch_prs()));
                     self.reload_local();
@@ -259,10 +269,13 @@ impl App {
                         .join(format!("prtui-compose-{}.md", std::process::id()));
                     match fs::write(&path, draft) {
                         Ok(()) => {
-                            action = Action::Suspend(editor_command(
-                                self.state.local.editor.as_deref(),
-                                &path.display().to_string(),
-                            ));
+                            action = Action::Suspend {
+                                cmd: editor_command(
+                                    self.state.local.editor.as_deref(),
+                                    &path.display().to_string(),
+                                ),
+                                dir: self.state.dir.clone(),
+                            };
                             self.pending_compose = Some(path);
                         }
                         Err(e) => self
@@ -474,6 +487,48 @@ mod tests {
     /// `Pr` は PartialEq を持たないので JSON にして比べる
     fn json(c: &Cache) -> serde_json::Value {
         serde_json::to_value(c).unwrap()
+    }
+
+    /// `C` から再開したセッションを終えて戻ったら, 記録と起動中のセッションを読み直す
+    #[test]
+    fn claude_resume_and_rescan() {
+        use std::process::ExitStatus;
+
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        use crate::app::event::Action;
+        use crate::domain::claude::ClaudeSession;
+
+        let f = Fakes::default();
+        let mut a = app(&f);
+        let mut p = pr(1);
+        p.url = "https://github.com/o/r/pull/1".into();
+        a.state.mine.prs = vec![p];
+        let mut session = ClaudeSession::fixture("s1", 0);
+        session
+            .pr_urls
+            .insert("https://github.com/o/r/pull/1".into());
+        session.cwd = PathBuf::from("/tmp/.claude/worktrees/pr-1");
+        *f.claude.sessions.lock().unwrap() = Ok(vec![session]);
+
+        let shift_c = KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT);
+        assert!(matches!(a.handle_key(shift_c), Action::None));
+        a.pump_blocking(2);
+        assert_eq!(a.state.claude.sessions.len(), 1);
+
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        match a.handle_key(enter) {
+            Action::Suspend { cmd, dir } => {
+                assert_eq!(cmd, ["claude", "--resume", "s1"]);
+                assert_eq!(dir, PathBuf::from("/tmp/.claude/worktrees/pr-1"));
+            }
+            _ => panic!("Suspend にならない"),
+        }
+        a.resumed(Ok(ExitStatus::default()));
+        a.pump_blocking(2);
+        let mut calls = f.claude.calls.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(calls, ["live", "live", "scan", "scan"]);
     }
 
     #[test]

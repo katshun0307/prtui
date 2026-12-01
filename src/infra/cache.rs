@@ -7,13 +7,18 @@ use crate::domain::cache::Cache;
 
 /// `$XDG_CACHE_HOME/prtui/<owner>__<name>.json`. XDG_CACHE_HOME が無ければ `~/.cache`.
 fn path(repo: &str) -> Option<PathBuf> {
+    file(repo, "json")
+}
+
+/// `$XDG_CACHE_HOME/prtui/<owner>__<name>.<ext>`. repo ごとのキャッシュの置き場所
+pub fn file(repo: &str, ext: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
     Some(
         base.join("prtui")
-            .join(format!("{}.json", repo.replace('/', "__"))),
+            .join(format!("{}.{ext}", repo.replace('/', "__"))),
     )
 }
 

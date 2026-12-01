@@ -6,8 +6,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
-use super::ports::{CacheStore, Desktop, Devin, Git, Github, Ports};
+use super::ports::{CacheStore, ClaudeLocal, Desktop, Devin, Git, Github, Ports};
 use crate::domain::cache::Cache;
+use crate::domain::claude::{ClaudeSession, LiveSession};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -16,7 +17,7 @@ use crate::domain::local::LocalState;
 use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
 use crate::domain::op::PrOp;
 use crate::domain::pr::Pr;
-use crate::infra::{cache, devin, gh, git, process};
+use crate::infra::{cache, claude, devin, gh, git, process};
 
 pub struct GhCli {
     pub dir: PathBuf,
@@ -129,6 +130,22 @@ impl Devin for DevinCurl {
     }
 }
 
+/// `~/.claude` の下のファイルを読む
+pub struct ClaudeFiles {
+    pub dir: PathBuf,
+    pub repo: String,
+}
+
+impl ClaudeLocal for ClaudeFiles {
+    fn scan(&self) -> Result<Vec<ClaudeSession>> {
+        claude::scan(&self.dir, &self.repo)
+    }
+
+    fn live(&self) -> Result<Vec<LiveSession>> {
+        claude::live()
+    }
+}
+
 pub struct FileCache {
     pub repo: String,
 }
@@ -167,6 +184,10 @@ pub fn real_ports(dir: PathBuf, repo: String) -> Ports {
         }),
         git: Arc::new(GitCli { dir: dir.clone() }),
         devin: Arc::new(DevinCurl { repo: repo.clone() }),
+        claude: Arc::new(ClaudeFiles {
+            dir: dir.clone(),
+            repo: repo.clone(),
+        }),
         cache: Arc::new(FileCache { repo }),
         desktop: Arc::new(MacDesktop { dir }),
     }
