@@ -50,26 +50,31 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> Result<()> {
     loop {
         terminal.draw(|f| ui::draw(f, &mut app.state))?;
 
+        let mut action = Action::None;
         if event::poll(Duration::from_millis(200))?
             && let TermEvent::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
-            match app.handle_key(key) {
-                Action::Quit => return Ok(()),
-                Action::Suspend(cmd) => {
-                    ratatui::restore();
-                    let status = Command::new(&cmd[0])
-                        .args(&cmd[1..])
-                        .current_dir(&app.state.dir)
-                        .status();
-                    terminal = ratatui::init();
-                    app.resumed(status);
-                }
-                Action::None => {}
-            }
+            action = app.handle_key(key);
         }
-
-        app.pump();
+        // キーで外部コマンドを始めたときは, スレッドの結果は戻ってから反映する
+        if matches!(action, Action::None) {
+            action = app.pump();
+        }
+        match action {
+            Action::Quit => return Ok(()),
+            Action::Suspend { cmd, dir } => {
+                ratatui::restore();
+                let status = Command::new(&cmd[0])
+                    .args(&cmd[1..])
+                    .current_dir(&dir)
+                    .status()
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", cmd[0])));
+                terminal = ratatui::init();
+                app.resumed(status);
+            }
+            Action::None => {}
+        }
         app.tick();
     }
 }

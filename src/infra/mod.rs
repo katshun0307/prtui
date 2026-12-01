@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod claude;
 pub mod devin;
 pub mod gh;
 pub mod git;

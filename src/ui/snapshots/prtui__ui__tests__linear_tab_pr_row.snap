@@ -1,6 +1,6 @@
 ---
 source: src/ui/mod.rs
-assertion_line: 738
+assertion_line: 756
 expression: screen(&terminal(&mut s))
 ---
  o/r /src/r  branch: feat-a    取得 1m 前  未コミットの変更あり
@@ -32,4 +32,4 @@ https://github.com/o/r/pull/2
 
 
 
- j/k 移動  Tab/1-4 タブ  Enter checkout  c コピー  p 説明とコメント  d diff  o ブラウザ  l Linear  L Linear review  v Devin  V Devin Review  t Draft のみ  r 更
+ j/k 移動  Tab/1-4 タブ  Enter checkout  c コピー  p 説明とコメント  d diff  o ブラウザ  l Linear  L Linear review  v Devin  V Devin Review  C Claude  t Draft

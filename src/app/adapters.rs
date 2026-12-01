@@ -6,8 +6,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
-use super::ports::{CacheStore, Desktop, Devin, Git, Github, Linear, Ports};
+use super::ports::{CacheStore, ClaudeLocal, Desktop, Devin, Git, Github, Linear, Ports};
 use crate::domain::cache::Cache;
+use crate::domain::claude::{ClaudeSession, Links, LiveSession};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinConfig, DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
@@ -17,7 +18,7 @@ use crate::domain::local::LocalState;
 use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
 use crate::domain::op::PrOp;
 use crate::domain::pr::Pr;
-use crate::infra::{cache, devin, gh, git, linear, process};
+use crate::infra::{cache, claude, devin, gh, git, linear, process};
 
 pub struct GhCli {
     pub dir: PathBuf,
@@ -114,6 +115,10 @@ impl Git for GitCli {
     fn read_local_state(&self) -> Result<LocalState> {
         git::read_local_state(&self.dir)
     }
+
+    fn pr_worktree(&self, number: u64, head: &str) -> Result<PathBuf> {
+        git::pr_worktree(&self.dir, number, head)
+    }
 }
 
 pub struct DevinCurl {
@@ -141,6 +146,34 @@ pub struct LinearCurl {
 impl Linear for LinearCurl {
     fn fetch_issues(&self, cfg: &LinearConfig, filter: &str) -> Result<Vec<Issue>> {
         linear::fetch_issues(cfg, &self.repo, filter)
+    }
+}
+
+/// `~/.claude` の下のファイルを読む
+pub struct ClaudeFiles {
+    pub dir: PathBuf,
+    pub repo: String,
+}
+
+impl ClaudeLocal for ClaudeFiles {
+    fn scan(&self) -> Result<Vec<ClaudeSession>> {
+        claude::scan(&self.dir, &self.repo)
+    }
+
+    fn live(&self) -> Result<Vec<LiveSession>> {
+        claude::live()
+    }
+
+    fn load_links(&self) -> Result<Links> {
+        claude::load_links(&self.repo)
+    }
+
+    fn save_links(&self, links: &Links) -> Result<()> {
+        claude::save_links(&self.repo, links)
+    }
+
+    fn new_session_id(&self) -> Result<String> {
+        claude::new_session_id()
     }
 }
 
@@ -183,6 +216,10 @@ pub fn real_ports(dir: PathBuf, repo: String) -> Ports {
         git: Arc::new(GitCli { dir: dir.clone() }),
         devin: Arc::new(DevinCurl { repo: repo.clone() }),
         linear: Arc::new(LinearCurl { repo: repo.clone() }),
+        claude: Arc::new(ClaudeFiles {
+            dir: dir.clone(),
+            repo: repo.clone(),
+        }),
         cache: Arc::new(FileCache { repo }),
         desktop: Arc::new(MacDesktop { dir }),
     }

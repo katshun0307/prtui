@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod claude;
 pub mod conversation;
 pub mod copy;
 pub mod devin;
