@@ -416,6 +416,8 @@ pub struct PrList {
     pub prs: Vec<Pr>,
     pub table: TableState,
     pub draft_only: bool,
+    /// `/` の検索語. 空なら絞り込まない. 当たり方は `Pr::matches`
+    pub query: String,
     pub loading: bool,
     /// `prs` の全件を取得した時刻. キャッシュから読んだときはキャッシュを書いた時刻
     pub fetched_at: Option<DateTime<Utc>>,
@@ -437,7 +439,14 @@ impl PrList {
         self.prs
             .iter()
             .filter(|p| !self.draft_only || p.is_draft)
+            .filter(|p| p.matches(&self.query))
             .collect()
+    }
+
+    /// 検索語を差し替え, 先頭の PR を選ぶ
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.table.select(Some(0));
     }
 
     pub fn selected(&self) -> Option<&Pr> {
@@ -449,7 +458,19 @@ impl PrList {
     pub fn replace(&mut self, prs: Vec<Pr>) {
         let sel = self.selected().map(|p| p.number);
         self.prs = prs;
-        if let Some(i) = sel.and_then(|n| self.visible().iter().position(|p| p.number == n)) {
+        self.reselect(sel);
+    }
+
+    /// 検索語を消す. 選んでいた PR を選んだままにする
+    pub fn clear_query(&mut self) {
+        let sel = self.selected().map(|p| p.number);
+        self.query.clear();
+        self.reselect(sel);
+    }
+
+    /// 絞り込みや並びが変わった後に, PR #n がまだ見えていればそれを選ぶ
+    fn reselect(&mut self, n: Option<u64>) {
+        if let Some(i) = n.and_then(|n| self.visible().iter().position(|p| p.number == n)) {
             self.table.select(Some(i));
         }
         self.clamp_selection();
@@ -492,6 +513,8 @@ pub struct AppState {
     pub confirm_force_checkout: Option<(u64, String)>,
     /// 2 回目のキー入力待ちの状態変更 (draft, close)
     pub confirm_op: Option<(u64, PrOp)>,
+    /// `/` の検索語を入力中. 文字は今のタブの `PrList::query` に入れる
+    pub searching: bool,
     /// 一覧の上に開いた画面. 後ろほど上. 空なら一覧を出す.
     /// 種類ごとの `pr_view()` や `label_menu()` は一番上にあるものを引く
     pub screens: Vec<Screen>,
@@ -534,6 +557,7 @@ impl AppState {
             confirm_update: None,
             confirm_force_checkout: None,
             confirm_op: None,
+            searching: false,
             screens: Vec::new(),
             repo_labels: Vec::new(),
             labels_loading: false,

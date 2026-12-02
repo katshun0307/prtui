@@ -182,6 +182,10 @@ fn table_title(state: &AppState, count: usize) -> Line<'static> {
         format!(" PR {count} 件 ")
     };
     let mut spans = vec![Span::raw(text)];
+    // ヘッダは repo のパスが長いと切れるので, 件数の隣に出す
+    if !list.query.is_empty() {
+        spans.push(Span::raw(format!("[検索: {}] ", list.query)).magenta());
+    }
     if let Some(e) = &list.error {
         spans.push(Span::raw(format!("{e} ")).red());
     }

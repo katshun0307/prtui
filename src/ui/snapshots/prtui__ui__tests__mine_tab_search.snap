@@ -1,0 +1,66 @@
+---
+source: src/ui/mod.rs
+expression: out
+---
+ o/r /src/r  branch: feat-a    取得 5m 前
+  1 自分 (4)  2 レビュー (6)  3 マージ予定 (3)
+ PR 2 件 [検索: 土台] ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  #      Stack 状態     CI      未解決 main  差分         Reviewer      Local      Devin       更新 タイトル
+▶ #1     1/2   Ready    ✓ 2     0      0     +10 -1       ✓1 ✎1         ● 最新     running     3h   ABC-1 土台を足す
+  #2     2/2   Draft    ● 1/2   2      -     +20 -2       未設定        差分あり   suspended×2 2d   └ 土台の上に画面を足す
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 詳細 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+#1 ABC-1 土台を足す
+branch: feat-a ← main  author: katshun  assignees:
++10 -1  3 files  threads: 未解決 0 / 0  labels: ● feature  ● good first issue
+reviewers: alice ✓, bob (コメント)
+devin: running https://app.devin.ai/sessions/devin-1
+https://github.com/o/r/pull/1
+
+
+
+ j/k 移動  Tab/1-3 タブ  / 検索  Enter checkout  c コピー  u main 取込  O open  DD draft  XX close  R review 依頼  a ラベル  M マージ  p 説明とコメント  d diff
+
+--- 入力中
+ o/r /src/r  branch: feat-a    取得 5m 前
+  1 自分 (4)  2 レビュー (6)  3 マージ予定 (3)
+ PR 2 件 [検索: 土台] ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  #      Stack 状態     CI      未解決 main  差分         Reviewer      Local      Devin       更新 タイトル
+▶ #1     1/2   Ready    ✓ 2     0      0     +10 -1       ✓1 ✎1         ● 最新     running     3h   ABC-1 土台を足す
+  #2     2/2   Draft    ● 1/2   2      -     +20 -2       未設定        差分あり   suspended×2 2d   └ 土台の上に画面を足す
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 詳細 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+#1 ABC-1 土台を足す
+branch: feat-a ← main  author: katshun  assignees:
++10 -1  3 files  threads: 未解決 0 / 0  labels: ● feature  ● good first issue
+reviewers: alice ✓, bob (コメント)
+devin: running https://app.devin.ai/sessions/devin-1
+https://github.com/o/r/pull/1
+
+
+
+ /土台   Enter 確定  Esc 解除  ↑↓ 移動  Ctrl-u 全部消す
