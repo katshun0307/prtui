@@ -20,6 +20,7 @@ mod merge;
 mod picker;
 mod pr_view;
 mod reviewer;
+mod search;
 
 pub use claude::after_suspend;
 pub use event::handle_event;
@@ -132,6 +133,9 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         Some(Screen::ClaudeAttach(_)) => return claude::picker_key(state, key),
         None => {}
     }
+    if state.searching {
+        return search::search_key(state, key);
+    }
     if state.tab.is_readonly()
         && let KeyCode::Char(c @ ('u' | 'O' | 'D' | 'X' | 'R' | 'a' | 'M')) = key.code
     {
@@ -142,8 +146,13 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         return vec![];
     }
     match key.code {
-        // Esc は画面を戻るキーなので, 戻りすぎて終わらないよう一覧では何もしない
         KeyCode::Char('q') => vec![Effect::Quit],
+        // Esc は画面を戻るキーなので, 戻りすぎて終わらないよう一覧では検索語を消すだけにする
+        KeyCode::Esc => {
+            state.list_mut().clear_query();
+            vec![]
+        }
+        KeyCode::Char('/') => search::start(state),
         KeyCode::Tab => cycle_tab(state, 1),
         KeyCode::BackTab => cycle_tab(state, -1),
         KeyCode::Char(c @ '1'..='9') => {

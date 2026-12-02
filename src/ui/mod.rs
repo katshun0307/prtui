@@ -183,6 +183,15 @@ fn tab_spans(state: &AppState) -> Vec<Span<'static>> {
 }
 
 fn footer_line(state: &AppState) -> Line<'static> {
+    // 入力中の検索語. 打った文字を見せるため, 実行中の表示より先に出す
+    if state.searching {
+        return Line::from(vec![
+            Span::raw(" /").cyan().bold(),
+            Span::raw(state.list().query.clone()),
+            Span::raw(" ").reversed(),
+            Span::raw("  Enter 確定  Esc 解除  ↑↓ 移動  Ctrl-u 全部消す").fg(DIM),
+        ]);
+    }
     if let Some(busy) = &state.busy {
         return Line::from(Span::raw(format!(" {busy}")).yellow());
     }
@@ -286,7 +295,8 @@ fn footer_line(state: &AppState) -> Line<'static> {
     };
     // 数字キーは 9 までのタブにしか届かない
     let tab_key = format!("Tab/1-{}", state.tabs().len().min(9));
-    let head = [("j/k", "移動"), (tab_key.as_str(), "タブ")];
+    // 一覧の中を動くキーは, 幅が足りず後ろが切れても見えるよう先頭に置く
+    let head = [("j/k", "移動"), (tab_key.as_str(), "タブ"), ("/", "検索")];
     // 設定が無ければエラーになるだけのキーは出さない. `L` と `V` は設定が要らないので残す
     let configured = |key: &str| match key {
         "l" => state.local.linear_workspace.is_some(),
@@ -647,6 +657,20 @@ mod tests {
         s.mine.from_cache = false;
         s.local.dirty = false;
         insta::assert_snapshot!(screen(&terminal(&mut s)));
+    }
+
+    /// 検索語は一覧のタイトルに, 入力中はフッターにも出す
+    #[test]
+    fn mine_tab_search() {
+        let mut s = state();
+        s.mine.from_cache = false;
+        s.local.dirty = false;
+        s.mine.set_query("土台".into());
+        let mut out = screen(&terminal(&mut s));
+        s.searching = true;
+        out.push_str("\n--- 入力中\n");
+        out.push_str(&screen(&terminal(&mut s)));
+        insta::assert_snapshot!(out);
     }
 
     #[test]

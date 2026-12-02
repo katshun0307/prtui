@@ -126,6 +126,22 @@ impl Pr {
     pub fn label_names(&self) -> Vec<String> {
         self.labels.iter().map(|l| l.name.clone()).collect()
     }
+
+    /// 一覧の `/` の検索に当たるか. 空白で区切った語のそれぞれが, `#番号`, タイトル, head ブランチ,
+    /// author, ラベル, assignee のどれかに部分一致すれば当たる. 大文字小文字は無視する. 空の検索は全件に当たる
+    pub fn matches(&self, query: &str) -> bool {
+        let number = format!("#{}", self.number);
+        let fields: Vec<String> = [&number, &self.title, &self.head_ref_name, &self.author]
+            .into_iter()
+            .chain(self.labels.iter().map(|l| &l.name))
+            .chain(&self.assignees)
+            .map(|f| f.to_lowercase())
+            .collect();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|term| fields.iter().any(|f| f.contains(term)))
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +178,7 @@ impl Pr {
 #[cfg(test)]
 mod tests {
     use super::{MyReview, Pr, ReviewerState};
+    use crate::domain::label::Label;
 
     #[test]
     fn my_review_label() {
@@ -197,6 +214,39 @@ mod tests {
         ] {
             p.mergeable = m.into();
             assert_eq!(p.is_conflicting(), want, "{m}");
+        }
+    }
+
+    #[test]
+    fn matches_each_term_in_any_field() {
+        let mut p = Pr::fixture(123, "feature/Login-Form", "main");
+        p.title = "ログイン画面を直す".into();
+        p.author = "alice".into();
+        p.labels = vec![Label {
+            name: "Bug".into(),
+            ..Label::default()
+        }];
+        p.assignees = vec!["bob".into()];
+        for (q, want) in [
+            ("", true),
+            ("  ", true),
+            ("#12", true),
+            ("123", true),
+            ("#124", false),
+            ("ログイン", true),
+            ("login-form", true),
+            ("ALICE", true),
+            ("bug", true),
+            ("bob", true),
+            // 語はそれぞれ別の欄に当たってよいが, 全部の語が当たる必要がある
+            ("alice bug", true),
+            ("alice carol", false),
+            // 欄をまたいだ文字列には当たらない
+            ("form ログ", true),
+            ("123 ログ", true),
+            ("3ログ", false),
+        ] {
+            assert_eq!(p.matches(q), want, "{q:?}");
         }
     }
 }
