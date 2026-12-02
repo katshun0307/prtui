@@ -12,6 +12,7 @@ use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::copy::CopyItem;
 use crate::domain::devin::{DevinMessage, DevinSession, session_for};
 use crate::domain::diff::Diff;
+use crate::domain::issue::Issue;
 use crate::domain::label::{Label, label_choices};
 use crate::domain::local::LocalState;
 use crate::domain::merge::MergeSettings;
@@ -394,6 +395,8 @@ pub enum Tab {
     Review,
     /// git config `prtui.tab` で足したタブ. `AppState::custom` の位置
     Custom(usize),
+    /// git config `prtui.linear-tab` で足した Linear の issue のタブ. `AppState::linear` の位置
+    Linear(usize),
 }
 
 impl Tab {
@@ -410,10 +413,48 @@ pub struct CustomTab {
     pub list: PrList,
 }
 
+/// git config `prtui.linear-tab` で足したタブ. 設定は起動時に読んだものを使う
+pub struct LinearTab {
+    pub name: String,
+    /// Linear の絞り込み. 解釈は取得のときに行い, 失敗は一覧のエラーに出す
+    pub filter: String,
+    /// `issues` が Some の一覧. `prs` は issue に紐づく open PR
+    pub list: PrList,
+}
+
+/// 一覧の 1 行. PR のタブは PR だけ, Linear タブは issue の直後にその PR を並べる
+#[derive(Debug, Clone, Copy)]
+pub enum ListRow<'a> {
+    Issue(&'a Issue),
+    /// depth は Linear タブで issue の下に字下げする段. PR のタブでは 0
+    Pr {
+        pr: &'a Pr,
+        depth: usize,
+    },
+}
+
+/// 一覧を差し替えた後も同じ行を選んだままにするための行の識別
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowKey {
+    Issue(String),
+    Pr(u64),
+}
+
+impl ListRow<'_> {
+    fn key(&self) -> RowKey {
+        match self {
+            ListRow::Issue(i) => RowKey::Issue(i.identifier.clone()),
+            ListRow::Pr { pr, .. } => RowKey::Pr(pr.number),
+        }
+    }
+}
+
 /// タブ 1 つ分の一覧. 取得, 選択位置, 絞り込みはタブごとに持つ
 #[derive(Default)]
 pub struct PrList {
     pub prs: Vec<Pr>,
+    /// Linear タブだけ Some. 行は issue と, その `linked` の順の PR になる
+    pub issues: Option<Vec<Issue>>,
     pub table: TableState,
     pub draft_only: bool,
     /// `/` の検索語. 空なら絞り込まない. 当たり方は `Pr::matches`
@@ -435,6 +476,13 @@ impl PrList {
         }
     }
 
+    fn for_issues() -> Self {
+        Self {
+            issues: Some(Vec::new()),
+            ..Self::new()
+        }
+    }
+
     pub fn visible(&self) -> Vec<&Pr> {
         self.prs
             .iter()
@@ -443,34 +491,97 @@ impl PrList {
             .collect()
     }
 
-    /// 検索語を差し替え, 先頭の PR を選ぶ
+    /// 検索語を差し替え, 先頭の行を選ぶ
     pub fn set_query(&mut self, query: String) {
         self.query = query;
         self.table.select(Some(0));
     }
 
-    pub fn selected(&self) -> Option<&Pr> {
+    /// 描画する行. Draft の絞り込みは PR の行にだけ効き, issue の行は残す.
+    /// 検索語があるときは, issue か, その下に出す PR のどれかが当たる issue だけを残す
+    pub fn rows(&self) -> Vec<ListRow<'_>> {
+        let Some(issues) = &self.issues else {
+            return self
+                .visible()
+                .into_iter()
+                .map(|pr| ListRow::Pr { pr, depth: 0 })
+                .collect();
+        };
+        let mut rows = Vec::new();
+        for issue in issues {
+            let prs: Vec<ListRow<'_>> = issue
+                .linked
+                .iter()
+                .filter_map(|l| {
+                    self.prs
+                        .iter()
+                        .find(|p| p.number == l.number && (!self.draft_only || p.is_draft))
+                        .map(|pr| ListRow::Pr { pr, depth: l.depth })
+                })
+                .collect();
+            let hit = issue.matches(&self.query)
+                || prs
+                    .iter()
+                    .any(|r| matches!(r, ListRow::Pr { pr, .. } if pr.matches(&self.query)));
+            if hit {
+                rows.push(ListRow::Issue(issue));
+                rows.extend(prs);
+            }
+        }
+        rows
+    }
+
+    /// タブ欄に出す件数. Linear タブは issue の件数
+    pub fn count(&self) -> usize {
+        self.issues.as_ref().map_or(self.prs.len(), Vec::len)
+    }
+
+    pub fn selected_row(&self) -> Option<ListRow<'_>> {
         let i = self.table.selected()?;
-        self.visible().get(i).copied()
+        self.rows().get(i).copied()
+    }
+
+    /// 選択中の行の PR. issue の行なら None
+    pub fn selected(&self) -> Option<&Pr> {
+        match self.selected_row()? {
+            ListRow::Pr { pr, .. } => Some(pr),
+            ListRow::Issue(_) => None,
+        }
+    }
+
+    /// 選択中の行の issue. PR の行なら None
+    pub fn selected_issue(&self) -> Option<&Issue> {
+        match self.selected_row()? {
+            ListRow::Issue(i) => Some(i),
+            ListRow::Pr { .. } => None,
+        }
     }
 
     /// 一覧を差し替える. 並びが変わっても同じ PR を選んだままにする
     pub fn replace(&mut self, prs: Vec<Pr>) {
-        let sel = self.selected().map(|p| p.number);
+        let sel = self.selected_row().map(|r| r.key());
         self.prs = prs;
         self.reselect(sel);
     }
 
-    /// 検索語を消す. 選んでいた PR を選んだままにする
+    /// 検索語を消す. 選んでいた行を選んだままにする
     pub fn clear_query(&mut self) {
-        let sel = self.selected().map(|p| p.number);
+        let sel = self.selected_row().map(|r| r.key());
         self.query.clear();
         self.reselect(sel);
     }
 
-    /// 絞り込みや並びが変わった後に, PR #n がまだ見えていればそれを選ぶ
-    fn reselect(&mut self, n: Option<u64>) {
-        if let Some(i) = n.and_then(|n| self.visible().iter().position(|p| p.number == n)) {
+    /// Linear タブの一覧を差し替える. 並びが変わっても同じ行を選んだままにする
+    pub fn replace_issues(&mut self, issues: Vec<Issue>, prs: Vec<Pr>) {
+        let sel = self.selected_row().map(|r| r.key());
+        self.issues = Some(issues);
+        self.prs = prs;
+        self.reselect(sel);
+    }
+
+    /// 絞り込みや並びが変わった後に, 選んでいた行がまだ見えていればそれを選ぶ
+    fn reselect(&mut self, sel: Option<RowKey>) {
+        if let Some(i) = sel.and_then(|k| self.rows().iter().position(|r| r.key() == k)) {
             self.table.select(Some(i));
         }
         self.clamp_selection();
@@ -478,7 +589,7 @@ impl PrList {
 
     /// 端を越えたら反対の端に回る
     pub fn move_by(&mut self, delta: isize) {
-        let len = self.visible().len();
+        let len = self.rows().len();
         if len == 0 {
             return;
         }
@@ -488,7 +599,7 @@ impl PrList {
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.visible().len();
+        let len = self.rows().len();
         let cur = self.table.selected().unwrap_or(0);
         self.table.select(Some(cur.min(len.saturating_sub(1))));
     }
@@ -503,6 +614,8 @@ pub struct AppState {
     pub review: PrList,
     /// 追加のタブ. 自分タブとレビュータブの後ろに並べる
     pub custom: Vec<CustomTab>,
+    /// Linear のタブ. 追加のタブの後ろに並べる
+    pub linear: Vec<LinearTab>,
     pub local: LocalState,
     pub message: Option<Message>,
     pub busy: Option<String>,
@@ -549,6 +662,15 @@ impl AppState {
                     name: t.name.clone(),
                     query: t.query.clone(),
                     list: PrList::new(),
+                })
+                .collect(),
+            linear: local
+                .linear_tabs
+                .iter()
+                .map(|t| LinearTab {
+                    name: t.name.clone(),
+                    filter: t.query.clone(),
+                    list: PrList::for_issues(),
                 })
                 .collect(),
             local,
@@ -611,6 +733,7 @@ impl AppState {
             Tab::Mine => &mut self.mine,
             Tab::Review => &mut self.review,
             Tab::Custom(i) => &mut self.custom[i].list,
+            Tab::Linear(i) => &mut self.linear[i].list,
         }
     }
 
@@ -619,14 +742,16 @@ impl AppState {
             Tab::Mine => &self.mine,
             Tab::Review => &self.review,
             Tab::Custom(i) => &self.custom[i].list,
+            Tab::Linear(i) => &self.linear[i].list,
         }
     }
 
-    /// 並び順のタブ. 自分, レビュー, 追加のタブの順
+    /// 並び順のタブ. 自分, レビュー, 追加のタブ, Linear のタブの順
     pub fn tabs(&self) -> Vec<Tab> {
         [Tab::Mine, Tab::Review]
             .into_iter()
             .chain((0..self.custom.len()).map(Tab::Custom))
+            .chain((0..self.linear.len()).map(Tab::Linear))
             .collect()
     }
 
@@ -635,16 +760,18 @@ impl AppState {
             Tab::Mine => "自分",
             Tab::Review => "レビュー",
             Tab::Custom(i) => &self.custom[i].name,
+            Tab::Linear(i) => &self.linear[i].name,
         }
     }
 
-    pub fn visible(&self) -> Vec<&Pr> {
-        self.list().visible()
-    }
-
-    /// 今のタブで選択中の PR
+    /// 今のタブで選択中の PR. Linear タブで issue の行を選んでいれば None
     pub fn selected(&self) -> Option<&Pr> {
         self.list().selected()
+    }
+
+    /// Linear タブで選択中の issue. PR の行を選んでいるか, Linear タブでなければ None
+    pub fn selected_issue(&self) -> Option<&Issue> {
+        self.list().selected_issue()
     }
 
     /// 自分タブの PR. 操作の対象を番号で引く

@@ -1,0 +1,12 @@
+query($filter: IssueFilter, $prs: String!) {
+  issues(filter: $filter, first: 100, orderBy: updatedAt) {
+    nodes {
+      identifier title url priority priorityLabel branchName updatedAt
+      state { name type color }
+      assignee { displayName }
+      labels(first: 20) { nodes { name color } }
+      project { name }
+      attachments(first: 100, filter: { url: { startsWithIgnoreCase: $prs } }) { nodes { url } }
+    }
+  }
+}

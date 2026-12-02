@@ -49,6 +49,8 @@ worktree の中から起動してもメインの checkout を対象にする. �
 
 追加のタブ (`prtui.tab`) では Stack を外し, Author と Assignee (先頭の 1 人と残りの人数) を出す. stack はまとめず, 更新の新しい順に並べる.
 
+Linear タブ (`prtui.linear-tab`) では, 絞り込みに当たる Linear の issue を更新の新しい順に並べ, 各 issue の行の直後にその issue に紐づくこの repo の open PR を `└` で字下げして並べる. issue の中で stacked PR になっている PR は, 自分タブと同じく親の直後に置いてさらに 1 段字下げする. issue の行の状態列は Linear の state (前の ● は Linear の state の色), 優先度列は Linear の優先度, 担当列は assignee を出す. PR の行の担当列は author を出す.
+
 ## キー操作
 
 ### 一覧
@@ -75,7 +77,15 @@ worktree の中から起動してもメインの checkout を対象にする. �
 | `V` | Devin Review を開く (自分タブ以外) |
 | `q` / `Esc` | 終了 |
 
-`u`, `O`, `D`, `X`, `R` は他人の PR を変えるので, 自分タブ以外 (レビュータブと追加のタブ) では使えない.
+`u`, `O`, `D`, `X`, `R` は他人の PR を変えるので, 自分タブ以外 (レビュータブ, 追加のタブ, Linear タブ) では使えない.
+
+Linear タブで PR の行を選んでいるときは, レビュータブと同じキーがその PR に効く. issue の行を選んでいるときに使えるキーは次の 3 つで, PR を対象にするキー (`Enter`, `p`, `d`, `v`, `V`, `L`, `C`) は何もせずに案内を出す.
+
+| キー | 操作 |
+|---|---|
+| `o` / `l` | issue をブラウザで開く |
+| `c` | コピー選択画面を開く (`i` issue キー, `t` タイトル, `u` issue の URL, `b` Linear のブランチ名, `m` Markdown リンク) |
+| `t` | Draft だけに絞る. PR の行だけが消え, issue の行は残る |
 
 ### 会話ビュー
 
@@ -110,9 +120,36 @@ git config prtui.devin-org org-xxxxxxxx
 # 追加のタブ. "名前=検索クエリ" を --add で 1 タブずつ足す. 書いた順に自分タブとレビュータブの後ろに並ぶ
 git config --add prtui.tab 'マージ予定=label:マージ予定'
 git config --add prtui.tab '承認待ち=review:required -is:draft'
+
+# Linear タブ. API key は Linear の Settings → Security & access → Personal API keys で作る
+git config --global prtui.linear-token <key>
+# "名前=絞り込み" を --add で 1 タブずつ足す. 書いた順に追加のタブの後ろに並ぶ
+git config --add prtui.linear-tab '自分の issue=assignee:me is:open'
+git config --add prtui.linear-tab 'ENG の今の cycle=team:ENG cycle:current'
 ```
 
 追加のタブのクエリは [GitHub の検索構文](https://docs.github.com/ja/search-github/searching-on-github/searching-issues-and-pull-requests) で書く. 前に `repo:<owner/name> is:pr is:open` を付けて検索するので, 対象は常にその repo の open PR になる. 最初の `=` で名前とクエリに分けるので, クエリに `=` が入ってもよい. 設定は起動時に読むので, 変えたら起動し直す. 書き間違えたクエリはエラーにならず 0 件になる.
+
+Linear タブの絞り込みは空白で区切った条件を並べて書き, すべてに当たる issue に絞る. 1 つの条件に値をカンマで並べると, どれかに当たればよい. 空白を含む値は `"` で囲む. 大文字小文字は区別しない.
+
+表 1 Linear タブの絞り込みに書ける条件
+
+| 条件 | 当たる issue |
+|---|---|
+| `assignee:me`, `assignee:none`, `assignee:<名前>` | 自分, 未割り当て, 表示名か名前かメールアドレスが一致する人に割り当てられた issue |
+| `creator:me`, `creator:<名前>` | 自分か指定の人が作った issue |
+| `team:<キー>` | チームのキー (`ENG`) が一致する issue |
+| `state:<名前か種類>` | state の名前 (`"In Review"`) か種類 (`triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled`) が一致する issue |
+| `is:open`, `is:closed` | 完了と中止以外, 完了か中止の issue |
+| `label:<名前>` | ラベルが付いた issue |
+| `project:<名前>`, `project:none` | プロジェクトに入っている, どのプロジェクトにも入っていない issue |
+| `cycle:current`, `cycle:next`, `cycle:previous`, `cycle:<番号>` | その cycle の issue |
+| `priority:urgent`, `high`, `medium`, `low`, `none` (`0`〜`4` も可) | その優先度の issue |
+| `key:` の無い語 | タイトルにその語を含む issue |
+
+`{` で始まる値は Linear API の [`IssueFilter`](https://studio.apollographql.com/public/Linear-API/variant/current/schema/reference/inputs/IssueFilter) の JSON としてそのまま渡す. 上の書き方で書けない否定などはこちらで書く. 例は `{"assignee":{"isMe":{"eq":true}},"state":{"type":{"neq":"canceled"}}}` である. 書き間違えた条件はそのタブの一覧のタイトルにエラーとして出る.
+
+issue に紐づく PR は, issue の attachment にあるこの repo の PR の URL から取る. Linear の GitHub 連携が PR を issue に付けると attachment ができる. merge 済みと close 済みの PR は出さない. issue は 100 件, 1 つの issue の attachment は 100 件までを取る.
 
 Linear と Devin の連携は任意. 設定が無ければ, Devin 列, 詳細欄の `devin:` 行, `l` と `v` のキー案内, `c` の Linear issue の URL を出さない. `L` (Linear review) と `V` (Devin Review) は設定が無くても使える.
 

@@ -29,6 +29,25 @@ pub(crate) const QUERY_ONE: &str = concat!(
     include_str!("fragment_pr.graphql")
 );
 
+/// Linear タブ. issue に紐づく PR を番号で並べて取る. alias は `p<番号>`.
+/// full なら一覧の fragment で取り, そうでなければ open かを見るための番号と状態だけを取る.
+/// merge 済みの PR が多いので, 先に状態だけを取って open のものだけを fragment で取り直す
+pub(crate) fn query_numbers(numbers: &[u64], full: bool) -> String {
+    let fields = if full { "...pr" } else { "number state" };
+    let prs: String = numbers
+        .iter()
+        .map(|n| format!("p{n}: pullRequest(number:{n}) {{ {fields} }}\n"))
+        .collect();
+    let query = format!(
+        "query($owner:String!, $name:String!) {{\n  repository(owner:$owner, name:$name) {{\n{prs}  }}\n}}\n"
+    );
+    if full {
+        query + include_str!("fragment_pr.graphql")
+    } else {
+        query
+    }
+}
+
 /// PR ビューの説明とコメント. 一覧の fragment は使わない.
 /// 書き込みは新しい側の 100 件ずつを取り, 取らなかった分は `totalCount` から数える
 pub(crate) const QUERY_CONVERSATION: &str = include_str!("conversation.graphql");
@@ -60,6 +79,11 @@ mod tests {
             ("QUERY_CONVERSATION", QUERY_CONVERSATION),
             ("MUTATION_RESOLVE", MUTATION_RESOLVE),
             ("MUTATION_UNRESOLVE", MUTATION_UNRESOLVE),
+            (
+                "query_numbers state",
+                query_numbers(&[1, 23], false).as_str(),
+            ),
+            ("query_numbers full", query_numbers(&[1, 23], true).as_str()),
         ] {
             if let Err(e) = ExecutableDocument::parse_and_validate(&schema, doc, name) {
                 panic!("{name}:\n{}", e.errors);

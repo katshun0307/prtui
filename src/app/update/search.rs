@@ -61,7 +61,7 @@ mod tests {
     }
 
     fn numbers(s: &AppState) -> Vec<u64> {
-        s.visible().iter().map(|p| p.number).collect()
+        s.list().visible().iter().map(|p| p.number).collect()
     }
 
     fn typing(s: &mut AppState, text: &str) {

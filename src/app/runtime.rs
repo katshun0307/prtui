@@ -17,9 +17,11 @@ use super::event::{Action, Effect, Event, WatchUntil};
 use super::ports::{Ports, RuntimeConfig};
 use super::state::AppState;
 use super::update;
-use crate::domain::cache::{Cache, CustomCache};
+use crate::domain::cache::{Cache, CustomCache, LinearCache};
 use crate::domain::claude::{LinkOp, use_main_checkout};
 use crate::domain::devin::DevinConfig;
+use crate::domain::issue::{Issue, LinearConfig, link_prs, pr_numbers};
+use crate::domain::pr::Pr;
 
 pub struct App {
     pub state: AppState,
@@ -163,6 +165,14 @@ impl App {
                 Effect::FetchCustom(i) => {
                     let query = self.state.custom[i].query.clone();
                     self.spawn(move |p| Event::FetchedCustom(i, p.gh.fetch_custom(&query)))
+                }
+                Effect::FetchLinear(i) => {
+                    let filter = self.state.linear[i].filter.clone();
+                    let cfg = self.state.local.linear.clone();
+                    let repo = self.state.repo.clone();
+                    self.spawn(move |p| {
+                        Event::FetchedLinear(i, fetch_linear(p, cfg.as_ref(), &repo, &filter))
+                    })
                 }
                 Effect::ReloadLocal => self.reload_local(),
                 Effect::SaveCache => self.save_cache(),
@@ -428,6 +438,14 @@ fn apply_cache(state: &mut AppState, c: Cache) {
             t.list.prs = c.prs.clone();
         }
     }
+    for t in &mut state.linear {
+        if let Some(c) = c.linear.iter().find(|c| c.filter == t.filter) {
+            t.list.fetched_at = Some(c.fetched_at);
+            t.list.from_cache = true;
+            t.list.issues = Some(c.issues.clone());
+            t.list.prs = c.prs.clone();
+        }
+    }
     state.devin_sessions = c.devin_sessions;
 }
 
@@ -450,6 +468,18 @@ fn snapshot(state: &AppState) -> Cache {
                 })
             })
             .collect(),
+        linear: state
+            .linear
+            .iter()
+            .filter_map(|t| {
+                Some(LinearCache {
+                    filter: t.filter.clone(),
+                    fetched_at: t.list.fetched_at?,
+                    issues: t.list.issues.clone().unwrap_or_default(),
+                    prs: t.list.prs.clone(),
+                })
+            })
+            .collect(),
     }
 }
 
@@ -465,6 +495,26 @@ fn editor_command(editor: Option<&str>, path: &str) -> Vec<String> {
         "sh".into(),
         path.into(),
     ]
+}
+
+/// Linear タブ 1 つ分. issue を取り, attachment にある repo の PR のうち open のものを取って issue に紐づける
+fn fetch_linear(
+    p: &Ports,
+    cfg: Option<&LinearConfig>,
+    repo: &str,
+    filter: &str,
+) -> Result<(Vec<Issue>, Vec<Pr>)> {
+    let cfg = cfg.ok_or_else(|| anyhow!("Linear の API key が未設定"))?;
+    let mut issues = p.linear.fetch_issues(cfg, filter)?;
+    let numbers = pr_numbers(&issues, repo);
+    let prs = if numbers.is_empty() {
+        Vec::new()
+    } else {
+        p.gh.fetch_open_prs(&numbers)
+            .map_err(|e| e.context("issue に紐づく PR の取得失敗"))?
+    };
+    link_prs(&mut issues, &prs, repo);
+    Ok((issues, prs))
 }
 
 /// Devin の config が無ければ API を呼ばずにエラーにする. 実行中に config を消されたときに備える
@@ -488,7 +538,8 @@ mod tests {
     use crate::app::ports::RuntimeConfig;
     use crate::app::ports::fake::Fakes;
     use crate::app::state::AppState;
-    use crate::domain::cache::{Cache, CustomCache};
+    use crate::domain::cache::{Cache, CustomCache, LinearCache};
+    use crate::domain::issue::{Issue, LinearConfig};
     use crate::domain::label::Label;
     use crate::domain::local::{LocalState, TabQuery};
     use crate::domain::merge::MergeMethod;
@@ -1086,6 +1137,7 @@ mod tests {
                     prs: vec![pr(6)],
                 },
             ],
+            linear: vec![],
         });
         let a = app(&f);
         let s = &a.state;
@@ -1118,10 +1170,122 @@ mod tests {
                 fetched_at: at(300),
                 prs: vec![pr(5)],
             }],
+            linear: vec![LinearCache {
+                filter: "assignee:me".into(),
+                fetched_at: at(500),
+                issues: vec![Issue::fixture("A-1", &["https://github.com/o/r/pull/7"])],
+                prs: vec![pr(7)],
+            }],
         };
-        let mut s = AppState::new(PathBuf::from("/tmp"), "o/r".into(), tabs(&[("a", "q1")]));
+        let mut local = tabs(&[("a", "q1")]);
+        local.linear_tabs = vec![TabQuery {
+            name: "自分".into(),
+            query: "assignee:me".into(),
+        }];
+        let mut s = AppState::new(PathBuf::from("/tmp"), "o/r".into(), local);
         apply_cache(&mut s, c.clone());
         assert_eq!(json(&snapshot(&s)), json(&c));
+    }
+
+    fn linear_app(f: &Fakes, token: bool) -> App {
+        let local = LocalState {
+            linear: token.then(|| LinearConfig { token: "t".into() }),
+            linear_tabs: vec![TabQuery {
+                name: "自分".into(),
+                query: "assignee:me is:open".into(),
+            }],
+            ..LocalState::default()
+        };
+        *f.git.local.lock().unwrap() = local;
+        app(f)
+    }
+
+    #[test]
+    fn fetch_linear_links_open_prs_of_the_repo() {
+        let f = Fakes::default();
+        *f.linear.issues.lock().unwrap() = Ok(vec![
+            Issue::fixture(
+                "A-1",
+                &[
+                    "https://github.com/o/r/pull/2",
+                    "https://github.com/o/r/pull/1",
+                    "https://github.com/o/other/pull/9",
+                ],
+            ),
+            Issue::fixture("A-2", &[]),
+        ]);
+        // #2 は merge 済みなので返らない
+        *f.gh.open_prs.lock().unwrap() = Ok(vec![pr(1)]);
+        let mut a = linear_app(&f, true);
+        let effects = crate::app::update::refresh(&mut a.state);
+        assert!(effects.contains(&Effect::FetchLinear(0)));
+        a.perform(vec![Effect::FetchLinear(0)]);
+        a.pump_blocking(1);
+        assert_eq!(
+            *f.linear.calls.lock().unwrap(),
+            vec!["fetch_issues assignee:me is:open"]
+        );
+        assert!(f.gh.calls().contains(&"fetch_open_prs [1, 2]".to_string()));
+        let list = &a.state.linear[0].list;
+        assert!(!list.loading && list.error.is_none());
+        let issues = list.issues.as_ref().unwrap();
+        assert_eq!(
+            issues[0]
+                .linked
+                .iter()
+                .map(|l| l.number)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(numbers(&list.prs), vec![1]);
+        let saved = f.cache.cache.lock().unwrap().clone().expect("saved");
+        assert_eq!(saved.linear[0].filter, "assignee:me is:open");
+        assert_eq!(saved.linear[0].issues.len(), 2);
+    }
+
+    #[test]
+    fn fetch_linear_skips_github_without_prs() {
+        let f = Fakes::default();
+        *f.linear.issues.lock().unwrap() = Ok(vec![Issue::fixture("A-1", &[])]);
+        let mut a = linear_app(&f, true);
+        a.perform(vec![Effect::FetchLinear(0)]);
+        a.pump_blocking(1);
+        assert!(f.gh.calls().is_empty());
+        assert_eq!(a.state.linear[0].list.issues.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn linear_errors_go_to_the_tab() {
+        let f = Fakes::default();
+        *f.linear.issues.lock().unwrap() = Err("絞り込みの解釈失敗: foo: は使えない".into());
+        let mut a = linear_app(&f, true);
+        a.state.linear[0].list.loading = true;
+        a.perform(vec![Effect::FetchLinear(0)]);
+        a.pump_blocking(1);
+        let list = &a.state.linear[0].list;
+        assert!(!list.loading);
+        assert_eq!(
+            list.error.as_deref(),
+            Some("取得失敗: 絞り込みの解釈失敗: foo: は使えない")
+        );
+        // 自分タブのフッターには出さない
+        assert!(a.state.message.is_none());
+    }
+
+    #[test]
+    fn linear_without_token_does_not_fetch() {
+        let f = Fakes::default();
+        let mut a = linear_app(&f, false);
+        let effects = crate::app::update::refresh(&mut a.state);
+        assert!(!effects.contains(&Effect::FetchLinear(0)));
+        let list = &a.state.linear[0].list;
+        assert!(!list.loading);
+        assert!(
+            list.error
+                .as_deref()
+                .unwrap()
+                .contains("prtui.linear-token")
+        );
     }
 
     #[test]

@@ -1,0 +1,77 @@
+---
+source: src/ui/mod.rs
+expression: styles(&term)
+---
+ 0   0 " o/r " BOLD
+ 0   5 "/src/r  " fg=Indexed(245)
+ 0  13 "branch: feat-a  " fg=Cyan
+ 0  29 "  取得 1m 前" fg=Indexed(245)
+ 0  41 "  未コミットの変更あり" fg=Yellow
+ 1   1 " 1 自分 (4)  2 レビュー (0)  3 マージ予定 (0) " fg=Indexed(245)
+ 1  47 " 4 自分の issue (2) " BOLD | REVERSED
+ 2   0 " issue 2 件 PR 2 件 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
+ 3   0 "  #         タイトル                                     状態          優先度 CI      未解決 差分         Reviewer      担当         Local      Devin       更新" fg=Indexed(250) UNDERLINED
+ 4   0 "▶ " fg=Cyan bg=Indexed(237) BOLD
+ 4   2 "ENG-1    " bg=Indexed(237) BOLD
+ 4  11 " " bg=Indexed(237)
+ 4  12 "土台と画面を作る                            " bg=Indexed(237) BOLD
+ 4  56 " " bg=Indexed(237)
+ 4  57 "● " fg=Rgb(242, 201, 76) bg=Indexed(237)
+ 4  59 "In Progress " bg=Indexed(237)
+ 4  71 "High  " fg=Yellow bg=Indexed(237)
+ 4  77 "                                           alice                               " bg=Indexed(237)
+ 4 156 "4h  " fg=Indexed(245) bg=Indexed(237)
+ 5  12 "└ " fg=Indexed(245)
+ 5  57 "Ready        " fg=Green
+ 5  78 "✓ 2    " fg=Green
+ 5  86 "0     " fg=Indexed(245)
+ 5  93 "+10" fg=Green
+ 5  97 "-1" fg=Red
+ 5 106 "✓1 " fg=Green
+ 5 109 "✎1" fg=Indexed(245)
+ 5 133 "● 最新    " fg=Cyan
+ 5 156 "3h  " fg=Indexed(245)
+ 6  12 "  └ " fg=Indexed(245)
+ 6  57 "Draft        " fg=Indexed(245)
+ 6  78 "● 1/2  " fg=Yellow
+ 6  86 "2     " fg=Yellow BOLD
+ 6  93 "+20" fg=Green
+ 6  97 "-2" fg=Red
+ 6 106 "未設定 " fg=Indexed(245)
+ 6 133 "差分あり  " fg=Magenta
+ 6 156 "2d  " fg=Indexed(245)
+ 7   2 "ENG-12   " BOLD
+ 7  12 "まだ PR の無い issue                        " BOLD
+ 7  57 "● " fg=Rgb(226, 226, 226)
+ 7  71 "Urgent" fg=Red BOLD
+ 7 120 "-           " fg=Indexed(245)
+ 7 156 "1d  " fg=Indexed(245)
+19   0 " 詳細 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
+20   0 "ENG-1 " BOLD
+21   0 "state: " fg=Indexed(245)
+21   7 "● " fg=Rgb(242, 201, 76)
+21  20 "  priority: " fg=Indexed(245)
+21  36 "  assignee: " fg=Indexed(245)
+21  53 "  project: " fg=Indexed(245)
+22   0 "branch: " fg=Indexed(245)
+22   8 "eng-1-土台" fg=Cyan
+22  18 "  labels:" fg=Indexed(245)
+22  28 "● " fg=Rgb(187, 135, 252)
+23   0 "PR: " fg=Indexed(245)
+24   0 "https://linear.app/ws/issue/ENG-1" fg=Indexed(245) UNDERLINED
+29   1 "j/k" fg=Cyan
+29   4 " 移動  " fg=Indexed(245)
+29  11 "Tab/1-4" fg=Cyan
+29  18 " タブ  " fg=Indexed(245)
+29  25 "/" fg=Cyan
+29  26 " 検索  " fg=Indexed(245)
+29  33 "c" fg=Cyan
+29  34 " コピー  " fg=Indexed(245)
+29  43 "o" fg=Cyan
+29  44 " issue を開く  " fg=Indexed(245)
+29  59 "t" fg=Cyan
+29  60 " Draft のみ  " fg=Indexed(245)
+29  73 "r" fg=Cyan
+29  74 " 更新  " fg=Indexed(245)
+29  81 "q" fg=Cyan
+29  82 " 終了  " fg=Indexed(245)

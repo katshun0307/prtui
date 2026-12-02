@@ -6,6 +6,7 @@ use crate::domain::claude::{ClaudeSession, LinkOp, LiveSession, PrRef};
 use crate::domain::conversation::{Conversation, ReviewAction};
 use crate::domain::devin::{DevinMessage, DevinSession};
 use crate::domain::diff::Diff;
+use crate::domain::issue::Issue;
 use crate::domain::label::{Label, same_labels};
 use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
 use crate::domain::op::PrOp;
@@ -19,6 +20,9 @@ pub enum Event {
     FetchedReviews(Result<Vec<Pr>>),
     /// 追加のタブ (`AppState::custom` の位置) の全件
     FetchedCustom(usize, Result<Vec<Pr>>),
+    /// Linear タブ (`AppState::linear` の位置) の issue と, issue に紐づく open PR.
+    /// issue の `linked` は入れてある
+    FetchedLinear(usize, Result<(Vec<Issue>, Vec<Pr>)>),
     /// PR 番号, `--force` を付けたか, 結果
     CheckedOut(u64, bool, Result<String>),
     /// 成功時は取り込んだ base ブランチ名
@@ -118,6 +122,8 @@ pub enum Effect {
     FetchReviews,
     /// 追加のタブ (`AppState::custom` の位置) の全件取得をスレッドで行う. タブごとに独立
     FetchCustom(usize),
+    /// Linear タブ (`AppState::linear` の位置) の issue と紐づく PR をスレッドで取る. タブごとに独立
+    FetchLinear(usize),
     /// LocalState を同期で読み直す
     ReloadLocal,
     /// 現在の一覧をキャッシュに書く

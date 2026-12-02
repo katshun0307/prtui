@@ -203,6 +203,25 @@ pub(super) struct Repository {
     pub(super) pull_request: Option<RawPr>,
 }
 
+/// Linear タブの番号で並べたクエリの応答. repository の下に alias `p<番号>` で PR が並ぶ.
+/// 番号が PR でなければ null になる
+#[derive(Deserialize)]
+pub(super) struct NumberedResponse<T> {
+    pub(super) data: NumberedData<T>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct NumberedData<T> {
+    pub(super) repository: std::collections::HashMap<String, Option<T>>,
+}
+
+/// 番号で並べたクエリのうち状態だけを取るもの
+#[derive(Deserialize)]
+pub(super) struct PrState {
+    pub(super) number: u64,
+    pub(super) state: String,
+}
+
 /// 件数の上限で切られうる connection. 切られた分を数えるため totalCount も取る
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

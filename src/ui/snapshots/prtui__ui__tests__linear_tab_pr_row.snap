@@ -1,0 +1,34 @@
+---
+source: src/ui/mod.rs
+expression: screen(&terminal(&mut s))
+---
+ o/r /src/r  branch: feat-a    取得 1m 前  未コミットの変更あり
+  1 自分 (4)  2 レビュー (0)  3 マージ予定 (0)  4 自分の issue (2)
+ issue 2 件 PR 2 件 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  #         タイトル                                     状態          優先度 CI      未解決 差分         Reviewer      担当         Local      Devin       更新
+  ENG-1     土台と画面を作る                             ● In Progress High                                             alice                               4h
+  #1        └ ABC-1 土台を足す                           Ready                ✓ 2     0      +10 -1       ✓1 ✎1         katshun      ● 最新                 3h
+▶ #2          └ 土台の上に画面を足す                     Draft                ● 1/2   2      +20 -2       未設定        katshun      差分あり               2d
+  ENG-12    まだ PR の無い issue                         ● Todo        Urgent                                           -                                   1d
+
+
+
+
+
+
+
+
+
+
+
+ 詳細 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+#2 土台の上に画面を足す
+branch: feat-b ← feat-a  author: katshun  assignees:
++20 -2  3 files  threads: 未解決 2 / 3  labels:
+reviewers: 未設定
+実行中: test
+https://github.com/o/r/pull/2
+
+
+
+ j/k 移動  Tab/1-4 タブ  / 検索  Enter checkout  c コピー  p 説明とコメント  d diff  o ブラウザ  l Linear  L Linear review  v Devin  V Devin Review  C Claude  t

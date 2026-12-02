@@ -4,9 +4,10 @@ use anyhow::Result;
 use chrono::{Duration, Utc};
 
 use crate::domain::devin::{DevinSession, session_for};
+use crate::domain::issue::{Issue, link_prs, pr_numbers};
 use crate::domain::local::LocalState;
 use crate::domain::pr::{CheckState, Pr};
-use crate::infra::{devin, gh, git};
+use crate::infra::{devin, gh, git, linear};
 use crate::ui;
 
 /// 取得したものから順に出す. 見出しは取得の前に出し, 失敗したところまでの出力を残す
@@ -34,6 +35,26 @@ pub fn run(dir: PathBuf, repo: &str) -> Result<()> {
         println!("# {}: {}", t.name, t.query);
         match gh::fetch_custom(&dir, repo, &t.query) {
             Ok(prs) => print!("{}", custom(&prs, &local)),
+            Err(e) => eprintln!("{} の取得失敗: {e}", t.name),
+        }
+    }
+    // Linear のタブ. 失敗したタブはエラーを出して次のタブに進む
+    for t in &local.linear_tabs {
+        println!("# {} (Linear): {}", t.name, t.query);
+        let Some(cfg) = &local.linear else {
+            eprintln!(
+                "{} の取得失敗: git config prtui.linear-token が未設定",
+                t.name
+            );
+            continue;
+        };
+        let fetched = linear::fetch_issues(cfg, repo, &t.query).and_then(|mut issues| {
+            let prs = gh::fetch_open_prs(&dir, repo, &pr_numbers(&issues, repo))?;
+            link_prs(&mut issues, &prs, repo);
+            Ok((issues, prs))
+        });
+        match fetched {
+            Ok((issues, prs)) => print!("{}", linear_tab(&issues, &prs, &local)),
             Err(e) => eprintln!("{} の取得失敗: {e}", t.name),
         }
     }
@@ -132,6 +153,41 @@ fn custom(prs: &[Pr], local: &LocalState) -> String {
             ui::format::ago(p.updated_at),
             p.title,
         ));
+    }
+    out
+}
+
+/// Linear タブ 1 つ分. issue の行の後に, 紐づく open PR を段に応じて字下げして並べる.
+/// 見出しの `# 名前 (Linear): 絞り込み` は取得の前に run が出す
+fn linear_tab(issues: &[Issue], prs: &[Pr], local: &LocalState) -> String {
+    let mut out = String::new();
+    for i in issues {
+        out.push_str(&format!(
+            "{}\tstate={}\tpriority={}\tassignee={}\tprs={}\t{}\t{}\n",
+            i.identifier,
+            i.state.name,
+            i.priority_label,
+            i.assignee.as_deref().unwrap_or("-"),
+            i.linked.len(),
+            ui::format::ago(i.updated_at),
+            i.title,
+        ));
+        for l in &i.linked {
+            let Some(p) = prs.iter().find(|p| p.number == l.number) else {
+                continue;
+            };
+            out.push_str(&format!(
+                "{}└ #{}\tauthor={}\tdraft={}\treviewers={}\tlocal={}\t{}\t{}\n",
+                "  ".repeat(l.depth + 1),
+                p.number,
+                p.author,
+                p.is_draft,
+                reviewers(p),
+                local.sync_label(p).unwrap_or("-"),
+                ui::format::ago(p.updated_at),
+                p.title,
+            ));
+        }
     }
     out
 }
@@ -275,6 +331,31 @@ mod tests {
         let mut d = pr(1, "feat-a", "main", "my_review の無い PR");
         d.author = "dave".into();
         insta::assert_snapshot!(review(&[a, b, c, d], &local(), &sessions()));
+    }
+
+    #[test]
+    fn linear_lines() {
+        let url = |n| format!("https://github.com/o/r/pull/{n}");
+        let a = pr(1, "feat-a", "main", "ABC-1 土台を足す");
+        let mut b = pr(2, "feat-b", "feat-a", "土台の上に画面を足す");
+        b.is_draft = true;
+        b.updated_at = days_ago(1);
+        let mut issues = vec![
+            Issue {
+                priority_label: "High".into(),
+                assignee: Some("alice".into()),
+                updated_at: days_ago(0),
+                ..Issue::fixture("ENG-1", &[&url(1), &url(2)])
+            },
+            Issue {
+                priority_label: "No priority".into(),
+                updated_at: days_ago(3),
+                ..Issue::fixture("ENG-2", &[])
+            },
+        ];
+        let prs = vec![a, b];
+        link_prs(&mut issues, &prs, "o/r");
+        insta::assert_snapshot!(linear_tab(&issues, &prs, &local()));
     }
 
     #[test]

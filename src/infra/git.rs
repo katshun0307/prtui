@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::domain::devin::DevinConfig;
+use crate::domain::issue::LinearConfig;
 use crate::domain::local::{LocalState, parse_reviewer_sets, parse_reviewers, parse_tabs};
 use crate::infra::gh;
 use crate::infra::process::run;
@@ -57,6 +58,9 @@ pub fn read_local_state(dir: &Path) -> Result<LocalState> {
     let tabs = run(dir, "git", &["config", "--get-all", "prtui.tab"])
         .map(|s| parse_tabs(&s))
         .unwrap_or_default();
+    let linear_tabs = run(dir, "git", &["config", "--get-all", "prtui.linear-tab"])
+        .map(|s| parse_tabs(&s))
+        .unwrap_or_default();
     Ok(LocalState {
         current_branch,
         dirty: !status.is_empty(),
@@ -68,6 +72,8 @@ pub fn read_local_state(dir: &Path) -> Result<LocalState> {
             .zip(config("prtui.devin-org"))
             .map(|(token, org)| DevinConfig { token, org }),
         tabs,
+        linear: config("prtui.linear-token").map(|token| LinearConfig { token }),
+        linear_tabs,
         approve_body: config("prtui.approve-body"),
         editor: config("prtui.editor"),
     })
