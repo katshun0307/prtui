@@ -16,7 +16,8 @@ pub(crate) use query::{
 };
 use raw::{
     CommentNode, Context_, ConversationResponse, CustomResponse, NumberedResponse, OneResponse,
-    PrState, RawPr, RequestedReviewer, Response, Review, ReviewRequest, ReviewResponse,
+    PrState, RawPr, RequestedEvent, RequestedReviewer, Response, Review, ReviewRequest,
+    ReviewResponse,
 };
 
 /// author / assignee の検索結果を解析し, Pr に変換して番号で重複を除く. 並べ替えはしない
@@ -235,6 +236,7 @@ fn convert(r: RawPr) -> Option<Pr> {
         &author,
         r.review_requests.map(|n| n.nodes).unwrap_or_default(),
         r.latest_reviews.map(|n| n.nodes).unwrap_or_default(),
+        r.timeline_items.as_ref().map_or(&[][..], |n| &n.nodes),
     );
     Some(Pr {
         number,
@@ -282,18 +284,23 @@ fn convert(r: RawPr) -> Option<Pr> {
 /// 承認後に再依頼された人は reviewRequests にも latestReviews にも出るので, 依頼中を優先する.
 /// author 自身のレビュー (自分のコメント) と Bot (devin-ai-integration など) のレビュー,
 /// DISMISSED, 未送信 (PENDING) は出さない. Bot は GitHub の Reviewers 欄に出ないため.
+/// 依頼中の reviewer には, その人 (チームなら slug) 宛ての最新の依頼の event の時刻を入れる
 fn convert_reviewers(
     author: &str,
     requests: Vec<ReviewRequest>,
     reviews: Vec<Review>,
+    events: &[RequestedEvent],
 ) -> Vec<Reviewer> {
     let mut out: Vec<Reviewer> = requests
         .into_iter()
         .filter_map(|q| q.requested_reviewer)
-        .filter_map(|r| r.login.or(r.slug))
-        .map(|name| Reviewer {
-            name,
-            state: ReviewerState::Requested,
+        .filter_map(|r| {
+            let requested_at = latest_request(events, &r);
+            Some(Reviewer {
+                name: r.login.or(r.slug)?,
+                state: ReviewerState::Requested,
+                requested_at,
+            })
         })
         .collect();
     for rv in reviews {
@@ -306,9 +313,33 @@ fn convert_reviewers(
         let Some(state) = review_state(&rv.state) else {
             continue;
         };
-        out.push(Reviewer { name, state });
+        out.push(Reviewer {
+            name,
+            state,
+            requested_at: None,
+        });
     }
     out
+}
+
+/// `who` 宛ての最新の依頼の event の時刻. User は login を大文字小文字を区別せずに, Team は slug で比べる
+fn latest_request(events: &[RequestedEvent], who: &RequestedReviewer) -> Option<DateTime<Utc>> {
+    events
+        .iter()
+        .filter(|e| {
+            e.requested_reviewer
+                .as_ref()
+                .is_some_and(|x| match (&who.login, &who.slug) {
+                    (Some(l), _) => x
+                        .login
+                        .as_deref()
+                        .is_some_and(|y| y.eq_ignore_ascii_case(l)),
+                    (None, Some(s)) => x.slug.as_ref() == Some(s),
+                    (None, None) => false,
+                })
+        })
+        .map(|e| e.created_at)
+        .max()
 }
 
 /// DISMISSED と未送信 (PENDING) は None
@@ -516,6 +547,7 @@ mod tests {
                 review("carol", "COMMENTED"),
                 review("dave", "APPROVED"),
             ],
+            &[],
         );
         assert_eq!(
             names(&rs),
@@ -525,6 +557,49 @@ mod tests {
                 ("bob", ReviewerState::ChangesRequested),
                 ("carol", ReviewerState::Commented),
                 ("dave", ReviewerState::Approved),
+            ]
+        );
+    }
+
+    /// 依頼中の reviewer にはその人宛ての最新の event の時刻を入れる. login は大文字小文字を区別しない.
+    /// 別の人宛ての event と, レビュー済みの reviewer には入れない
+    #[test]
+    fn requested_reviewers_get_latest_request_time() {
+        let event = |at: &str, login: Option<&str>, slug: Option<&str>| RequestedEvent {
+            created_at: at.parse().unwrap(),
+            requested_reviewer: Some(RequestedReviewer {
+                login: login.map(Into::into),
+                slug: slug.map(Into::into),
+            }),
+        };
+        let rs = convert_reviewers(
+            "me",
+            vec![
+                request(Some("alice"), None),
+                request(None, Some("backend")),
+                request(Some("carol"), None),
+            ],
+            vec![review("bob", "APPROVED")],
+            &[
+                event("2026-01-01T00:00:00Z", Some("Alice"), None),
+                event("2026-01-03T00:00:00Z", Some("alice"), None),
+                event("2026-01-02T00:00:00Z", None, Some("backend")),
+                event("2026-01-04T00:00:00Z", Some("bob"), None),
+                event("2026-01-05T00:00:00Z", None, Some("frontend")),
+            ],
+        );
+        let at = |s: &str| Some(s.parse::<DateTime<Utc>>().unwrap());
+        let times: Vec<_> = rs
+            .iter()
+            .map(|r| (r.name.as_str(), r.requested_at))
+            .collect();
+        assert_eq!(
+            times,
+            vec![
+                ("alice", at("2026-01-03T00:00:00Z")),
+                ("backend", at("2026-01-02T00:00:00Z")),
+                ("carol", None),
+                ("bob", None),
             ]
         );
     }
@@ -551,6 +626,7 @@ mod tests {
                 },
                 review("z", "APPROVED"),
             ],
+            &[],
         );
         assert_eq!(names(&rs), vec![("z", ReviewerState::Approved)]);
     }

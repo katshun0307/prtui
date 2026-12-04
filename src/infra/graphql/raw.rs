@@ -126,7 +126,7 @@ pub(super) struct RawPr {
     pub(super) review_threads: Option<Nodes<Thread>>,
     pub(super) commits: Option<Nodes<CommitNode>>,
     pub(super) head_ref: Option<HeadRef>,
-    /// レビュータブの依頼中側だけ取る
+    /// review 依頼の event. 依頼中の reviewer の依頼時刻とレビュータブの自分の依頼時刻を出すのに使う
     pub(super) timeline_items: Option<Nodes<RequestedEvent>>,
 }
 

@@ -275,6 +275,7 @@ mod tests {
         requested.reviewers = vec![Reviewer {
             name: "Alice".into(),
             state: ReviewerState::Requested,
+            requested_at: None,
         }];
 
         // None (open でなくなった) はすべて止める

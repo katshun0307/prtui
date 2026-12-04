@@ -149,10 +149,12 @@ mod tests {
             Reviewer {
                 name: "alice".into(),
                 state: ReviewerState::Requested,
+                requested_at: None,
             },
             Reviewer {
                 name: "carol".into(),
                 state: ReviewerState::Commented,
+                requested_at: None,
             },
         ];
         let mut s = state(vec![p]);
@@ -291,6 +293,7 @@ mod tests {
         s.mine.prs[0].reviewers = vec![Reviewer {
             name: "carol".into(),
             state: ReviewerState::Commented,
+            requested_at: None,
         }];
         handle_key(&mut s, key('R'));
         assert_eq!(labels(&s), ["carol"]);

@@ -31,6 +31,9 @@ pub struct Reviewer {
     /// User は login, Team は slug
     pub name: String,
     pub state: ReviewerState,
+    /// 依頼中の reviewer の今の依頼 (再依頼なら最後の依頼) の時刻. 依頼中でないか, timeline に見つからなければ None
+    #[serde(default)]
+    pub requested_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +121,16 @@ impl Pr {
         self.reviewers.iter().filter(|r| r.state == state).count()
     }
 
+    /// 依頼中の reviewer のうち最も古い依頼の時刻. 一覧の Reviewer 列に経過時間を出す.
+    /// 最も長く待たせている依頼を見るため. 依頼時刻の分かる依頼中の reviewer が居なければ None
+    pub fn oldest_request(&self) -> Option<DateTime<Utc>> {
+        self.reviewers
+            .iter()
+            .filter(|r| r.state == ReviewerState::Requested)
+            .filter_map(|r| r.requested_at)
+            .min()
+    }
+
     pub fn is_conflicting(&self) -> bool {
         self.mergeable == "CONFLICTING"
     }
@@ -177,8 +190,32 @@ impl Pr {
 
 #[cfg(test)]
 mod tests {
-    use super::{MyReview, Pr, ReviewerState};
+    use super::{MyReview, Pr, Reviewer, ReviewerState};
     use crate::domain::label::Label;
+
+    /// 依頼中の reviewer のうち最も古い依頼を返す. レビュー済みと時刻の分からない依頼は見ない
+    #[test]
+    fn oldest_request_among_requested() {
+        let at = |s: &str| Some(s.parse().unwrap());
+        let reviewer = |name: &str, state, requested_at| Reviewer {
+            name: name.into(),
+            state,
+            requested_at,
+        };
+        let mut p = Pr::fixture(1, "a", "main");
+        assert_eq!(p.oldest_request(), None);
+        p.reviewers = vec![
+            reviewer(
+                "alice",
+                ReviewerState::Requested,
+                at("2026-01-03T00:00:00Z"),
+            ),
+            reviewer("bob", ReviewerState::Requested, at("2026-01-02T00:00:00Z")),
+            reviewer("carol", ReviewerState::Requested, None),
+            reviewer("dave", ReviewerState::Approved, at("2026-01-01T00:00:00Z")),
+        ];
+        assert_eq!(p.oldest_request(), at("2026-01-02T00:00:00Z"));
+    }
 
     #[test]
     fn my_review_label() {
