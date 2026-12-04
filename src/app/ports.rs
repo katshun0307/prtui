@@ -1,7 +1,7 @@
 //! runtime が外とやりとりする口. 実装は adapters.rs で infra に繋ぎ, テストでは fake に差し替える.
 //! スレッドに渡すので `Send + Sync + 'static` にする
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,6 +62,10 @@ pub trait Git: Send + Sync + 'static {
     /// Claude Code のセッションを動かす PR の worktree. 無ければ作って PR を checkout する.
     /// あって head 以外を checkout していればエラー
     fn pr_worktree(&self, number: u64, head: &str) -> Result<PathBuf>;
+    /// メイン checkout 以外の worktree
+    fn linked_worktrees(&self) -> Result<Vec<PathBuf>>;
+    /// 未コミットの変更か untracked のファイルがあればエラーにして消さない
+    fn remove_worktree(&self, path: &Path) -> Result<()>;
 }
 
 /// Devin API. session 一覧を絞る repo は実装が持つ
@@ -141,6 +145,7 @@ impl Default for RuntimeConfig {
 #[cfg(test)]
 pub(crate) mod fake {
     use std::collections::VecDeque;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use anyhow::{Result, anyhow};
@@ -173,6 +178,8 @@ pub(crate) mod fake {
         pub open_prs: Mutex<Result<Vec<Pr>, String>>,
         /// `fetch_pr` が順に返す結果. 最後の 1 つは使い切らずに返し続ける. 空なら Ok(None)
         pub pr: Mutex<VecDeque<Result<Option<Pr>, String>>>,
+        /// checkout が先に順に返すエラー. 空なら `op` を返す
+        pub checkout_errors: Mutex<VecDeque<String>>,
         /// update_branch, checkout, change_state, request_reviews, view_web, edit_labels,
         /// submit_review, edit_body, resolve_thread の結果
         pub op: Mutex<Result<String, String>>,
@@ -193,6 +200,7 @@ pub(crate) mod fake {
                 custom: Mutex::new(Ok(vec![])),
                 open_prs: Mutex::new(Ok(vec![])),
                 pr: Mutex::default(),
+                checkout_errors: Mutex::default(),
                 op: Mutex::new(Ok(String::new())),
                 linear: Mutex::new(Ok(None)),
                 labels: Mutex::new(Ok(vec![])),
@@ -285,7 +293,10 @@ pub(crate) mod fake {
 
         fn checkout(&self, number: u64, force: bool) -> Result<String> {
             self.record(format!("checkout {number} {force}"));
-            cloned(&self.op)
+            match self.checkout_errors.lock().unwrap().pop_front() {
+                Some(e) => Err(anyhow!(e)),
+                None => cloned(&self.op),
+            }
         }
 
         fn change_state(&self, number: u64, op: PrOp) -> Result<String> {
@@ -340,6 +351,12 @@ pub(crate) mod fake {
         pub worktrees: Mutex<Vec<String>>,
         /// Some なら pr_worktree はこの dir を返す
         pub worktree_dir: Mutex<Option<std::path::PathBuf>>,
+        /// linked_worktrees が返す worktree. remove_worktree で消える
+        pub linked: Mutex<Vec<std::path::PathBuf>>,
+        /// Some なら remove_worktree はこのエラーを返して消さない
+        pub remove_error: Mutex<Option<String>>,
+        /// 呼ばれた `remove_worktree <path>`
+        pub removed: Mutex<Vec<String>>,
     }
 
     impl Git for FakeGit {
@@ -359,6 +376,22 @@ pub(crate) mod fake {
                 .unwrap()
                 .clone()
                 .unwrap_or_else(|| format!("/tmp/.claude/worktrees/pr-{number}").into()))
+        }
+
+        fn linked_worktrees(&self) -> Result<Vec<std::path::PathBuf>> {
+            Ok(self.linked.lock().unwrap().clone())
+        }
+
+        fn remove_worktree(&self, path: &Path) -> Result<()> {
+            self.removed
+                .lock()
+                .unwrap()
+                .push(format!("remove_worktree {}", path.display()));
+            if let Some(e) = self.remove_error.lock().unwrap().clone() {
+                return Err(anyhow!(e));
+            }
+            self.linked.lock().unwrap().retain(|w| w != path);
+            Ok(())
         }
     }
 

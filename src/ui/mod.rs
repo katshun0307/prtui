@@ -222,6 +222,16 @@ fn footer_line(state: &AppState) -> Line<'static> {
             .bold(),
         );
     }
+    if let Some((n, _, worktree)) = &state.confirm_remove_worktree {
+        return Line::from(
+            Span::raw(format!(
+                " #{n}: PR のブランチを worktree {} が checkout している. worktree を消してチェックアウトする? (y/N)",
+                worktree.display()
+            ))
+            .yellow()
+            .bold(),
+        );
+    }
     if let Some((n, op)) = state.confirm_op {
         return Line::from(
             Span::raw(format!(
@@ -817,6 +827,8 @@ mod tests {
         });
         lines.push(footer(&mut s));
         s.confirm_op = Some((3, PrOp::Close));
+        lines.push(footer(&mut s));
+        s.confirm_remove_worktree = Some((2, false, "/r/.claude/worktrees/pr-2".into()));
         lines.push(footer(&mut s));
         s.confirm_force_checkout = Some((2, "feat-b".into()));
         lines.push(footer(&mut s));

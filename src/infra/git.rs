@@ -114,6 +114,27 @@ pub fn pr_worktree(dir: &Path, number: u64, head: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// メイン checkout 以外の worktree のパス
+pub fn linked_worktrees(dir: &Path) -> Result<Vec<PathBuf>> {
+    let out = run(dir, "git", &["worktree", "list", "--porcelain"])?;
+    Ok(parse_linked_worktrees(&out))
+}
+
+/// `--force` を付けないので, 未コミットの変更か untracked のファイルがある worktree と lock された worktree は消さずにエラーにする
+pub fn remove_worktree(dir: &Path, path: &Path) -> Result<()> {
+    let p = path.display().to_string();
+    run(dir, "git", &["worktree", "remove", &p]).map(drop)
+}
+
+/// `git worktree list --porcelain` の出力. 先頭の項目はメイン checkout なので除く
+fn parse_linked_worktrees(s: &str) -> Vec<PathBuf> {
+    s.lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .skip(1)
+        .map(PathBuf::from)
+        .collect()
+}
+
 fn worktree_path(dir: &Path, number: u64) -> PathBuf {
     dir.join(".claude")
         .join("worktrees")
@@ -131,6 +152,21 @@ fn worktree_remove_args(path: &str) -> [&str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_worktrees_skip_main() {
+        let out = "worktree /r\nHEAD 5b9c\nbranch refs/heads/main\n\n\
+                   worktree /r/.claude/worktrees/pr-1\nHEAD 5b9c\nbranch refs/heads/feat\n\n\
+                   worktree /w t\nHEAD 5b9c\ndetached\n";
+        assert_eq!(
+            parse_linked_worktrees(out),
+            vec![
+                PathBuf::from("/r/.claude/worktrees/pr-1"),
+                PathBuf::from("/w t")
+            ]
+        );
+        assert!(parse_linked_worktrees("worktree /r\nHEAD 5b9c\n").is_empty());
+    }
 
     #[test]
     fn worktree_args() {

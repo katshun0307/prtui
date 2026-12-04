@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::domain::devin::DevinConfig;
 use crate::domain::issue::LinearConfig;
@@ -52,6 +53,22 @@ pub struct ReviewerSet {
 /// このとき gh はブランチの切り替えまでは済ませている
 pub fn is_diverged(err: &str) -> bool {
     err.contains("Diverging branches") || err.contains("Not possible to fast-forward")
+}
+
+/// `gh pr checkout` の失敗が, ブランチを別の worktree が checkout しているためなら, その worktree を返す.
+/// linked はメイン checkout 以外の worktree. git はブランチを使っている worktree のパスを `'<path>'` で囲んでエラーに出す
+/// (`git checkout` の `is already used by worktree at`, fork の PR の `git fetch` の `refusing to fetch into branch`).
+/// 文言は git の版と言語で変わるので, パスで判定する
+pub fn blocking_worktree<'a>(err: &str, linked: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    linked
+        .iter()
+        .find(|w| err.contains(&format!("'{}'", w.display())))
+}
+
+/// 起動中の Claude Code のセッションの cwd のうち, worktree の中にあるものがあるか.
+/// 消すと動いているセッションの dir が無くなる
+pub fn worktree_in_use(worktree: &Path, cwds: &[PathBuf]) -> bool {
+    cwds.iter().any(|c| c.starts_with(worktree))
 }
 
 impl LocalState {
@@ -111,6 +128,7 @@ pub(crate) fn parse_reviewer_sets(s: &str) -> Vec<ReviewerSet> {
 #[cfg(test)]
 mod tests {
     use super::{ReviewerSet, TabQuery, parse_reviewer_sets, parse_reviewers, parse_tabs};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn reviewer_sets_split_at_first_equal() {
@@ -153,6 +171,40 @@ mod tests {
             "fatal: Not possible to fast-forward, aborting."
         ));
         assert!(!super::is_diverged("gh pr: could not find pull request"));
+    }
+
+    #[test]
+    fn blocking_worktree_from_path_in_error() {
+        let linked = vec![
+            PathBuf::from("/r/.claude/worktrees/pr-1"),
+            PathBuf::from("/w t"),
+        ];
+        let used = "gh pr: fatal: 'feat' is already used by worktree at '/w t'";
+        assert_eq!(super::blocking_worktree(used, &linked), Some(&linked[1]));
+        let fetch = "gh pr: fatal: refusing to fetch into branch 'refs/heads/feat' \
+                     checked out at '/r/.claude/worktrees/pr-1'";
+        assert_eq!(super::blocking_worktree(fetch, &linked), Some(&linked[0]));
+        // 前方一致の別の worktree は当てない
+        let other = "fatal: 'feat' is already used by worktree at '/r/.claude/worktrees/pr-12'";
+        assert_eq!(super::blocking_worktree(other, &linked), None);
+        assert_eq!(super::blocking_worktree("boom", &linked), None);
+    }
+
+    #[test]
+    fn worktree_in_use_by_cwd_inside() {
+        let w = Path::new("/r/.claude/worktrees/pr-1");
+        assert!(super::worktree_in_use(
+            w,
+            &["/r/.claude/worktrees/pr-1/src".into()]
+        ));
+        assert!(super::worktree_in_use(
+            w,
+            &["/r/.claude/worktrees/pr-1".into()]
+        ));
+        assert!(!super::worktree_in_use(
+            w,
+            &["/r/.claude/worktrees/pr-12".into(), "/r".into()]
+        ));
     }
 
     #[test]

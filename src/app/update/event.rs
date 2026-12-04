@@ -10,7 +10,7 @@ use super::reviewer;
 use crate::app::event::{Effect, Event, WatchUntil};
 use crate::app::state::{AppState, Composing, PrList};
 use crate::domain::label::apply_diff;
-use crate::domain::local::is_diverged;
+use crate::domain::local::{is_diverged, worktree_in_use};
 use crate::domain::merge::MergeOutcome;
 use crate::domain::op::PrOp;
 use crate::domain::pr::Pr;
@@ -244,13 +244,22 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
                 }
             }
         }
-        Event::CheckedOut(n, force, res) => {
+        Event::CheckedOut {
+            number: n,
+            force,
+            removed,
+            blocked_by,
+            res,
+        } => {
             state.busy = None;
+            let freed = removed
+                .map(|w| format!("worktree {} を消して ", w.display()))
+                .unwrap_or_default();
             match res {
-                Ok(_) if force => {
-                    state.info(format!("#{n} を PR の最新に合わせてチェックアウトした"))
-                }
-                Ok(_) => state.info(format!("#{n} をチェックアウトした")),
+                Ok(_) if force => state.info(format!(
+                    "{freed}#{n} を PR の最新に合わせてチェックアウトした"
+                )),
+                Ok(_) => state.info(format!("{freed}#{n} をチェックアウトした")),
                 // 分岐していれば, ローカルのコミットを捨てて合わせるかを聞く
                 Err(e) if !force && is_diverged(&e.to_string()) => {
                     let branch = state
@@ -263,7 +272,16 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
                         .unwrap_or_default();
                     state.confirm_force_checkout = Some((n, branch));
                 }
-                Err(e) => state.error(format!("#{n} のチェックアウト失敗: {e}")),
+                // 別の worktree がブランチを checkout していれば, その worktree を消すかを聞く.
+                // 起動中の Claude Code のセッションがいれば消せないので聞かない
+                Err(e) => match blocked_by {
+                    Some(w) if worktree_in_use(&w, &state.claude.live_cwds()) => state.error(format!(
+                        "{freed}#{n} のチェックアウト失敗: {} で Claude Code が動いているので worktree を消さない: {e:#}",
+                        w.display()
+                    )),
+                    Some(w) => state.confirm_remove_worktree = Some((n, force, w)),
+                    None => state.error(format!("{freed}#{n} のチェックアウト失敗: {e:#}")),
+                },
             }
             vec![Effect::ReloadLocal]
         }
@@ -640,7 +658,16 @@ mod tests {
         let err = anyhow!(
             "gh pr: Switched to branch 'b1'hint: Diverging branches can't be fast-forwarded"
         );
-        let effects = handle_event(&mut s, Event::CheckedOut(1, false, Err(err)));
+        let effects = handle_event(
+            &mut s,
+            Event::CheckedOut {
+                number: 1,
+                force: false,
+                removed: None,
+                blocked_by: None,
+                res: Err(err),
+            },
+        );
         assert_eq!(effects, vec![Effect::ReloadLocal]);
         assert_eq!(s.confirm_force_checkout, Some((1, "b1".into())));
         assert!(s.message.is_none());
@@ -658,20 +685,134 @@ mod tests {
     fn diverged_checkout_cancelled_by_other_key() {
         let mut s = state(vec![pr(1)]);
         let err = anyhow!("fatal: Not possible to fast-forward, aborting.");
-        handle_event(&mut s, Event::CheckedOut(1, false, Err(err)));
+        handle_event(
+            &mut s,
+            Event::CheckedOut {
+                number: 1,
+                force: false,
+                removed: None,
+                blocked_by: None,
+                res: Err(err),
+            },
+        );
         assert!(handle_key(&mut s, key('n')).is_empty());
         assert_eq!(message(&s), ("b1 を PR に合わせるのを取りやめた", false));
+    }
+
+    /// ブランチを checkout している worktree があれば消すかを聞き, y で消してチェックアウトし直す
+    #[test]
+    fn blocked_checkout_asks_then_removes_worktree() {
+        let mut s = state(vec![pr(1)]);
+        let w = std::path::PathBuf::from("/w");
+        let ev = Event::CheckedOut {
+            number: 1,
+            force: true,
+            removed: None,
+            blocked_by: Some(w.clone()),
+            res: Err(anyhow!("fatal: 'b1' is already used by worktree at '/w'")),
+        };
+        assert_eq!(handle_event(&mut s, ev), vec![Effect::ReloadLocal]);
+        assert_eq!(s.confirm_remove_worktree, Some((1, true, w.clone())));
+        assert!(s.message.is_none());
+        assert_eq!(
+            handle_key(&mut s, key('y')),
+            vec![Effect::RemoveWorktree {
+                number: 1,
+                force: true,
+                worktree: w
+            }]
+        );
+        assert!(s.confirm_remove_worktree.is_none());
+    }
+
+    #[test]
+    fn blocked_checkout_cancelled_by_other_key() {
+        let mut s = state(vec![pr(1)]);
+        s.confirm_remove_worktree = Some((1, false, "/w".into()));
+        assert!(handle_key(&mut s, key('n')).is_empty());
+        assert!(s.confirm_remove_worktree.is_none());
+        assert_eq!(message(&s), ("worktree /w を消すのを取りやめた", false));
+    }
+
+    /// 起動中の Claude Code のセッションがいる worktree は消せないので聞かない
+    #[test]
+    fn blocked_checkout_with_live_claude_is_error() {
+        let mut s = state(vec![pr(1)]);
+        s.claude.live = vec![crate::domain::claude::LiveSession {
+            pid: 1,
+            session_id: "s".into(),
+            cwd: "/w/src".into(),
+            status: "busy".into(),
+        }];
+        let ev = Event::CheckedOut {
+            number: 1,
+            force: false,
+            removed: None,
+            blocked_by: Some("/w".into()),
+            res: Err(anyhow!("boom '/w'")),
+        };
+        handle_event(&mut s, ev);
+        assert!(s.confirm_remove_worktree.is_none());
+        assert_eq!(
+            message(&s),
+            (
+                "#1 のチェックアウト失敗: /w で Claude Code が動いているので worktree を消さない: boom '/w'",
+                true
+            )
+        );
+    }
+
+    /// 消した worktree はやり直しが失敗しても出す
+    #[test]
+    fn checkout_tells_removed_worktree() {
+        let mut s = state(vec![pr(1)]);
+        let removed = Some(std::path::PathBuf::from("/w"));
+        let ev = |res| Event::CheckedOut {
+            number: 1,
+            force: false,
+            removed: removed.clone(),
+            blocked_by: None,
+            res,
+        };
+        handle_event(&mut s, ev(Ok(String::new())));
+        assert_eq!(
+            message(&s),
+            ("worktree /w を消して #1 をチェックアウトした", false)
+        );
+        handle_event(&mut s, ev(Err(anyhow!("boom"))));
+        assert_eq!(
+            message(&s),
+            ("worktree /w を消して #1 のチェックアウト失敗: boom", true)
+        );
     }
 
     #[test]
     fn other_checkout_error_and_forced_failure_are_errors() {
         let mut s = state(vec![pr(1)]);
-        handle_event(&mut s, Event::CheckedOut(1, false, Err(anyhow!("boom"))));
+        handle_event(
+            &mut s,
+            Event::CheckedOut {
+                number: 1,
+                force: false,
+                removed: None,
+                blocked_by: None,
+                res: Err(anyhow!("boom")),
+            },
+        );
         assert!(s.confirm_force_checkout.is_none());
         assert_eq!(message(&s), ("#1 のチェックアウト失敗: boom", true));
         // --force でも失敗したらもう聞かない
         let err = anyhow!("Diverging branches");
-        handle_event(&mut s, Event::CheckedOut(1, true, Err(err)));
+        handle_event(
+            &mut s,
+            Event::CheckedOut {
+                number: 1,
+                force: true,
+                removed: None,
+                blocked_by: None,
+                res: Err(err),
+            },
+        );
         assert!(s.confirm_force_checkout.is_none());
         assert!(message(&s).1);
     }

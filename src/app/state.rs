@@ -297,6 +297,13 @@ pub struct ClaudeState {
     pub preparing: HashSet<u64>,
 }
 
+impl ClaudeState {
+    /// 起動中のセッションの cwd
+    pub fn live_cwds(&self) -> Vec<PathBuf> {
+        self.live.iter().map(|s| s.cwd.clone()).collect()
+    }
+}
+
 /// 一覧の上に重ねて開く画面. `AppState::screens` に開いた順に積む.
 /// `Esc` は一番上を閉じて, その下の画面 (無ければ一覧) に戻る.
 /// 開くのは高々数個なので, 大きさの違う variant を Box に入れずに持つ
@@ -624,6 +631,9 @@ pub struct AppState {
     /// ローカルブランチが PR と分岐してチェックアウトできなかった PR 番号とブランチ名.
     /// y で PR の最新に reset する
     pub confirm_force_checkout: Option<(u64, String)>,
+    /// PR のブランチを別の worktree が checkout していてチェックアウトできなかった PR 番号, `--force` を付けたか,
+    /// その worktree. y で worktree を消してチェックアウトし直す
+    pub confirm_remove_worktree: Option<(u64, bool, PathBuf)>,
     /// 2 回目のキー入力待ちの状態変更 (draft, close)
     pub confirm_op: Option<(u64, PrOp)>,
     /// `/` の検索語を入力中. 文字は今のタブの `PrList::query` に入れる
@@ -678,6 +688,7 @@ impl AppState {
             busy: None,
             confirm_update: None,
             confirm_force_checkout: None,
+            confirm_remove_worktree: None,
             confirm_op: None,
             searching: false,
             screens: Vec::new(),
