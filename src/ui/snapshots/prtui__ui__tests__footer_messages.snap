@@ -11,6 +11,7 @@ expression: "lines.join(\"\\n\")"
  コピーする項目のキーを押す. 他のキーで閉じる
  方法のキーでマージ  Enter 前回と同じ方法  他のキーで取りやめ
  #3 を close にする? もう一度 X で実行, 他のキーで取りやめ
+ #2: PR のブランチを worktree /r/.claude/worktrees/pr-2 が checkout している. worktree を消してチェックアウトする? (y/N)
  #2: ローカルの feat-b が PR と分岐している. ローカルだけのコミットを捨てて PR の最新に合わせる? (y/N)
  #1 に main を merge commit で取り込んで push する? (y/N)
  #1 に main を取り込み中…

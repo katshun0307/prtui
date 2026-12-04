@@ -23,8 +23,17 @@ pub enum Event {
     /// Linear タブ (`AppState::linear` の位置) の issue と, issue に紐づく open PR.
     /// issue の `linked` は入れてある
     FetchedLinear(usize, Result<(Vec<Issue>, Vec<Pr>)>),
-    /// PR 番号, `--force` を付けたか, 結果
-    CheckedOut(u64, bool, Result<String>),
+    /// `gh pr checkout` の結果
+    CheckedOut {
+        number: u64,
+        /// `--force` を付けたか
+        force: bool,
+        /// チェックアウトの前に消した worktree
+        removed: Option<PathBuf>,
+        /// PR のブランチを checkout していてチェックアウトの邪魔をした worktree. このとき `res` は Err
+        blocked_by: Option<PathBuf>,
+        res: Result<String>,
+    },
     /// 成功時は取り込んだ base ブランチ名
     UpdatedBranch(u64, Result<String>),
     /// Linear review の URL. コメントに見つからなければ None
@@ -133,6 +142,13 @@ pub enum Effect {
     Checkout {
         number: u64,
         force: bool,
+    },
+    /// 未コミットの変更が無ければ, スレッドで worktree を消してから `gh pr checkout` する.
+    /// 起動中の Claude Code のセッションがいる worktree は消さない
+    RemoveWorktree {
+        number: u64,
+        force: bool,
+        worktree: PathBuf,
     },
     UpdateBranch {
         number: u64,

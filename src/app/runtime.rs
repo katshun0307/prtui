@@ -21,6 +21,7 @@ use crate::domain::cache::{Cache, CustomCache, LinearCache};
 use crate::domain::claude::{LinkOp, use_main_checkout};
 use crate::domain::devin::DevinConfig;
 use crate::domain::issue::{Issue, LinearConfig, link_prs, pr_numbers};
+use crate::domain::local::{blocking_worktree, worktree_in_use};
 use crate::domain::pr::Pr;
 
 pub struct App {
@@ -176,7 +177,12 @@ impl App {
                 }
                 Effect::ReloadLocal => self.reload_local(),
                 Effect::SaveCache => self.save_cache(),
-                Effect::Checkout { number, force } => self.checkout(number, force),
+                Effect::Checkout { number, force } => self.checkout(number, force, None),
+                Effect::RemoveWorktree {
+                    number,
+                    force,
+                    worktree,
+                } => self.checkout(number, force, Some(worktree)),
                 Effect::UpdateBranch {
                     number,
                     base,
@@ -394,8 +400,9 @@ impl App {
         }
     }
 
-    /// 未コミットの変更 (untracked は除く) があれば実行しない. force の reset で消さないため
-    fn checkout(&mut self, n: u64, force: bool) {
+    /// 未コミットの変更 (untracked は除く) があれば実行しない. force の reset で消さないため.
+    /// remove があれば, その worktree を消してからチェックアウトする
+    fn checkout(&mut self, n: u64, force: bool, remove: Option<PathBuf>) {
         self.reload_local();
         if self.state.local.dirty {
             self.state.error(format!(
@@ -404,8 +411,17 @@ impl App {
             ));
             return;
         }
-        self.state.busy = Some(format!("#{n} をチェックアウト中…"));
-        self.spawn(move |p| Event::CheckedOut(n, force, p.gh.checkout(n, force)));
+        let Some(wt) = remove else {
+            self.state.busy = Some(format!("#{n} をチェックアウト中…"));
+            self.spawn(move |p| checkout_or_blocker(p, n, force));
+            return;
+        };
+        self.state.busy = Some(format!(
+            "worktree {} を消して #{n} をチェックアウト中…",
+            wt.display()
+        ));
+        let live = self.state.claude.live_cwds();
+        self.spawn(move |p| remove_worktree_and_checkout(p, n, force, wt, &live));
     }
 
     /// スレッドから Event が n 個届くまで待って反映する. 届かなければ 5 秒で落とす
@@ -418,6 +434,67 @@ impl App {
                 .expect("Event が届かない");
             self.handle_event(ev);
         }
+    }
+}
+
+/// `gh pr checkout` する. PR のブランチを別の worktree が checkout していて失敗したら, その worktree を `blocked_by` で返す.
+/// 消すかどうかはユーザーに聞くので, ここでは消さない
+fn checkout_or_blocker(p: &Ports, n: u64, force: bool) -> Event {
+    let (blocked_by, res) = match p.gh.checkout(n, force) {
+        Ok(out) => (None, Ok(out)),
+        Err(e) => {
+            let linked = p.git.linked_worktrees().unwrap_or_default();
+            (
+                blocking_worktree(&format!("{e:#}"), &linked).cloned(),
+                Err(e),
+            )
+        }
+    };
+    Event::CheckedOut {
+        number: n,
+        force,
+        removed: None,
+        blocked_by,
+        res,
+    }
+}
+
+/// worktree を消してから `gh pr checkout` する. live (起動中の Claude Code のセッションの cwd) が中にある worktree は消さない.
+/// 未コミットの変更か untracked のファイルがある worktree は git が消さないので, そのときは消せなかった理由をエラーにする
+fn remove_worktree_and_checkout(
+    p: &Ports,
+    n: u64,
+    force: bool,
+    wt: PathBuf,
+    live: &[PathBuf],
+) -> Event {
+    let failed = |e| Event::CheckedOut {
+        number: n,
+        force,
+        removed: None,
+        blocked_by: None,
+        res: Err(e),
+    };
+    let w = wt.display();
+    if worktree_in_use(&wt, live) {
+        return failed(anyhow!(
+            "{w} で Claude Code が動いているので worktree を消さない"
+        ));
+    }
+    if let Err(e) = p.git.remove_worktree(&wt) {
+        return failed(e.context(format!("worktree {w} を消せない")));
+    }
+    match checkout_or_blocker(p, n, force) {
+        Event::CheckedOut {
+            blocked_by, res, ..
+        } => Event::CheckedOut {
+            number: n,
+            force,
+            removed: Some(wt),
+            blocked_by,
+            res,
+        },
+        ev => ev,
     }
 }
 
@@ -539,6 +616,7 @@ mod tests {
     use crate::app::ports::fake::Fakes;
     use crate::app::state::AppState;
     use crate::domain::cache::{Cache, CustomCache, LinearCache};
+    use crate::domain::claude::LiveSession;
     use crate::domain::issue::{Issue, LinearConfig};
     use crate::domain::label::Label;
     use crate::domain::local::{LocalState, TabQuery};
@@ -836,6 +914,150 @@ mod tests {
             message(&a.state),
             ("#1 を PR の最新に合わせてチェックアウトした", false)
         );
+    }
+
+    const USED: &str =
+        "gh pr: fatal: 'feat' is already used by worktree at '/tmp/.claude/worktrees/pr-1'";
+    const WT: &str = "/tmp/.claude/worktrees/pr-1";
+
+    fn blocked(f: &Fakes) {
+        f.gh.checkout_errors.lock().unwrap().push_back(USED.into());
+        f.git.linked.lock().unwrap().push(WT.into());
+    }
+
+    fn remove_and_checkout(a: &mut App) {
+        a.perform(vec![Effect::RemoveWorktree {
+            number: 1,
+            force: false,
+            worktree: WT.into(),
+        }]);
+        a.pump_blocking(1);
+    }
+
+    /// ブランチを checkout している worktree は消さずに, 消すかを聞く
+    #[test]
+    fn checkout_asks_to_remove_worktree_holding_branch() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        blocked(&f);
+        a.perform(vec![Effect::Checkout {
+            number: 1,
+            force: false,
+        }]);
+        a.pump_blocking(1);
+        assert_eq!(f.gh.calls(), vec!["checkout 1 false"]);
+        assert!(f.git.removed.lock().unwrap().is_empty());
+        assert!(a.state.busy.is_none());
+        assert_eq!(
+            a.state.confirm_remove_worktree,
+            Some((1, false, PathBuf::from(WT)))
+        );
+    }
+
+    /// エラーに出ていない worktree については聞かない
+    #[test]
+    fn checkout_ignores_worktree_on_other_error() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        blocked(&f);
+        *f.gh.checkout_errors.lock().unwrap() = ["gh pr: boom".to_string()].into();
+        a.perform(vec![Effect::Checkout {
+            number: 1,
+            force: false,
+        }]);
+        a.pump_blocking(1);
+        assert!(a.state.confirm_remove_worktree.is_none());
+        assert_eq!(
+            message(&a.state),
+            ("#1 のチェックアウト失敗: gh pr: boom", true)
+        );
+    }
+
+    /// 確認の後, worktree を消してからチェックアウトする
+    #[test]
+    fn remove_worktree_then_checkout() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        f.git.linked.lock().unwrap().push(WT.into());
+        a.perform(vec![Effect::RemoveWorktree {
+            number: 1,
+            force: false,
+            worktree: WT.into(),
+        }]);
+        assert_eq!(
+            a.state.busy.as_deref(),
+            Some("worktree /tmp/.claude/worktrees/pr-1 を消して #1 をチェックアウト中…")
+        );
+        a.pump_blocking(1);
+        assert_eq!(
+            *f.git.removed.lock().unwrap(),
+            vec!["remove_worktree /tmp/.claude/worktrees/pr-1"]
+        );
+        assert_eq!(f.gh.calls(), vec!["checkout 1 false"]);
+        assert!(a.state.busy.is_none());
+        assert_eq!(
+            message(&a.state),
+            (
+                "worktree /tmp/.claude/worktrees/pr-1 を消して #1 をチェックアウトした",
+                false
+            )
+        );
+    }
+
+    /// 確認の間に Claude Code のセッションが始まっていれば消さない
+    #[test]
+    fn remove_worktree_refused_with_live_claude() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        a.state.claude.live = vec![LiveSession {
+            pid: 1,
+            session_id: "s".into(),
+            cwd: PathBuf::from(WT).join("src"),
+            status: "idle".into(),
+        }];
+        remove_and_checkout(&mut a);
+        assert!(f.git.removed.lock().unwrap().is_empty());
+        assert!(f.gh.calls().is_empty());
+        assert_eq!(
+            message(&a.state),
+            (
+                "#1 のチェックアウト失敗: /tmp/.claude/worktrees/pr-1 で Claude Code が動いているので worktree を消さない",
+                true
+            )
+        );
+    }
+
+    /// 未コミットの変更などで git が worktree を消さなければ, 理由を出してチェックアウトしない
+    #[test]
+    fn remove_worktree_failure_is_reported() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        *f.git.remove_error.lock().unwrap() = Some("contains modified or untracked files".into());
+        remove_and_checkout(&mut a);
+        assert!(f.gh.calls().is_empty());
+        assert_eq!(
+            message(&a.state),
+            (
+                "#1 のチェックアウト失敗: worktree /tmp/.claude/worktrees/pr-1 を消せない: contains modified or untracked files",
+                true
+            )
+        );
+    }
+
+    /// メイン checkout に未コミットの変更があれば worktree も消さない
+    #[test]
+    fn remove_worktree_refused_when_dirty() {
+        let f = Fakes::default();
+        let mut a = app(&f);
+        f.git.local.lock().unwrap().dirty = true;
+        a.perform(vec![Effect::RemoveWorktree {
+            number: 1,
+            force: false,
+            worktree: WT.into(),
+        }]);
+        assert!(f.git.removed.lock().unwrap().is_empty());
+        assert!(f.gh.calls().is_empty());
+        assert!(message(&a.state).1);
     }
 
     #[test]

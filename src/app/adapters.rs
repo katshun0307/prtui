@@ -1,6 +1,6 @@
 //! ports の trait を infra の関数に繋ぐ. app から infra を呼ぶのはここだけ
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -118,6 +118,14 @@ impl Git for GitCli {
 
     fn pr_worktree(&self, number: u64, head: &str) -> Result<PathBuf> {
         git::pr_worktree(&self.dir, number, head)
+    }
+
+    fn linked_worktrees(&self) -> Result<Vec<PathBuf>> {
+        git::linked_worktrees(&self.dir)
+    }
+
+    fn remove_worktree(&self, path: &Path) -> Result<()> {
+        git::remove_worktree(&self.dir, path)
     }
 }
 

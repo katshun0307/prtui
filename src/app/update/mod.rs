@@ -124,6 +124,20 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             state.info(format!("{branch} を PR に合わせるのを取りやめた"));
             return vec![];
         }
+        if let Some((n, force, worktree)) = state.confirm_remove_worktree.take() {
+            if key.code == KeyCode::Char('y') && state.busy.is_none() {
+                return vec![Effect::RemoveWorktree {
+                    number: n,
+                    force,
+                    worktree,
+                }];
+            }
+            state.info(format!(
+                "worktree {} を消すのを取りやめた",
+                worktree.display()
+            ));
+            return vec![];
+        }
         if let Some((n, op)) = state.confirm_op.take() {
             if key.code == KeyCode::Char(op.key()) {
                 return change_state(state, n, op);
@@ -974,7 +988,16 @@ mod tests {
     #[test]
     fn key_clears_message() {
         let mut s = state(vec![pr(1), pr(2)]);
-        handle_event(&mut s, Event::CheckedOut(1, false, Ok(String::new())));
+        handle_event(
+            &mut s,
+            Event::CheckedOut {
+                number: 1,
+                force: false,
+                removed: None,
+                blocked_by: None,
+                res: Ok(String::new()),
+            },
+        );
         assert_eq!(message(&s), ("#1 をチェックアウトした", false));
         handle_key(&mut s, key('j'));
         assert!(s.message.is_none());
