@@ -101,7 +101,7 @@ const CI: Column = col("CI", 7, |_, p| ci_cell(p));
 const THREADS: Column = col("未解決", 6, |_, p| threads_cell(p));
 const BEHIND: Column = col("main", 5, |_, p| behind_cell(p));
 const SIZE: Column = col("差分", 12, |_, p| size_cell(p));
-const REVIEWER: Column = col("Reviewer", 13, |_, p| reviewer_cell(p));
+const REVIEWER: Column = col("Reviewer", 16, |_, p| reviewer_cell(p));
 const LOCAL: Column = col("Local", 10, |s, p| local_cell(&s.local, p));
 /// Devin の設定が無ければ session を取らず常に空なので出さない
 const DEVIN: Column = Column {
@@ -386,6 +386,7 @@ fn size_cell(p: &Pr) -> Cell<'static> {
 }
 
 /// 承認 ✓n, 変更要求 ✗n, 依頼中 ●n, コメントのみ ✎n を数で出す. Bot は reviewers に入らないので数えない.
+/// 依頼中の後ろには, 依頼中のうち最も古い依頼からの経過時間を出す. 最も長く待たせている依頼を見るため.
 /// 承認, 変更要求, 依頼中が居なければ「未設定」を前に出す (コメントのみでは reviewer を設定したことにならない).
 /// Draft なら設定前で当然なので DIM, それ以外は対応が要るので yellow
 fn reviewer_cell(p: &Pr) -> Cell<'static> {
@@ -413,7 +414,10 @@ fn reviewer_counts(p: &Pr) -> Vec<Span<'static>> {
         spans.push(Span::raw(format!("✗{changes} ")).red());
     }
     if requested > 0 {
-        spans.push(Span::raw(format!("●{requested} ")).yellow());
+        let wait = p
+            .oldest_request()
+            .map_or(String::new(), |t| format!(" {}", ago(t)));
+        spans.push(Span::raw(format!("●{requested}{wait} ")).yellow());
     }
     if commented > 0 {
         spans.push(Span::raw(format!("✎{commented}")).fg(DIM));
@@ -479,6 +483,11 @@ mod tests {
         let reviewer = |name: &str, state| Reviewer {
             name: name.into(),
             state,
+            requested_at: None,
+        };
+        let waiting = |name: &str, hours: i64| Reviewer {
+            requested_at: Some(chrono::Utc::now() - chrono::Duration::minutes(hours * 60 + 30)),
+            ..reviewer(name, ReviewerState::Requested)
         };
         let text = |p: &Pr| {
             reviewer_counts(p)
@@ -494,6 +503,12 @@ mod tests {
             reviewer("dave", ReviewerState::Commented),
         ];
         assert_eq!(text(&p), "✓1 ●1 ✎2");
+        // 依頼中が複数なら最も古い依頼からの経過時間を出す. 時刻の分からない依頼は見ない
+        p.reviewers.push(waiting("erin", 3));
+        p.reviewers.push(waiting("frank", 50));
+        assert_eq!(text(&p), "✓1 ●3 2d ✎2");
+        p.reviewers.retain(|r| r.name != "frank");
+        assert_eq!(text(&p), "✓1 ●2 3h ✎2");
         p.reviewers.retain(|r| r.state == ReviewerState::Commented);
         assert_eq!(text(&p), "未設定 ✎2");
         assert_eq!(reviewer_counts(&p)[0].style.fg, Some(Color::Yellow));

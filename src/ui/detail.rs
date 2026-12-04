@@ -2,6 +2,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use super::format::ago;
 use super::{DIM, devin_style, hex_dot, label_dot};
 use crate::app::AppState;
 use crate::domain::devin::DevinSession;
@@ -175,7 +176,10 @@ fn reviewer_spans(p: &Pr) -> Vec<Span<'static>> {
         }
         let text = r.name.clone();
         spans.push(match r.state {
-            ReviewerState::Requested => Span::raw(format!("{text} (依頼中)")).yellow(),
+            ReviewerState::Requested => match r.requested_at {
+                Some(t) => Span::raw(format!("{text} (依頼中 {})", ago(t))).yellow(),
+                None => Span::raw(format!("{text} (依頼中)")).yellow(),
+            },
             ReviewerState::Approved => Span::raw(format!("{text} ✓")).green(),
             ReviewerState::ChangesRequested => Span::raw(format!("{text} ✗")).red(),
             ReviewerState::Commented => Span::raw(format!("{text} (コメント)")).fg(DIM),

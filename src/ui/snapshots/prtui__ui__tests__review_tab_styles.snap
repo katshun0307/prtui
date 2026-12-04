@@ -11,7 +11,7 @@ expression: styles(&term)
  1  13 " 2 レビュー (6) " BOLD | REVERSED
  1  29 " 3 マージ予定 (3) " fg=Indexed(245)
  2   0 " PR 6 件 ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
- 3   0 "  #      状態     CI      未解決 差分         Author         自分       依頼 Reviewer      Local      Devin       更新 タイトル                                 " fg=Indexed(250) UNDERLINED
+ 3   0 "  #      状態     CI      未解決 差分         Author         自分       依頼 Reviewer         Local      Devin       更新 タイトル                              " fg=Indexed(250) UNDERLINED
  4   9 "Ready   " fg=Green
  4  18 "-      " fg=Indexed(245)
  4  26 "0     " fg=Indexed(245)
@@ -20,7 +20,7 @@ expression: styles(&term)
  4  61 "依頼中    " fg=Yellow
  4  72 "3d  " fg=Yellow
  4  77 "●1 " fg=Yellow
- 4 114 "2d  " fg=Indexed(245)
+ 4 117 "2d  " fg=Indexed(245)
  5   0 "▶ " fg=Cyan bg=Indexed(237) BOLD
  5   2 "#12    " bg=Indexed(237)
  5   9 "Ready   " fg=Green bg=Indexed(237)
@@ -39,11 +39,11 @@ expression: styles(&term)
  5  76 " " bg=Indexed(237)
  5  77 "●1 " fg=Yellow bg=Indexed(237)
  5  80 "✎1" fg=Indexed(245) bg=Indexed(237)
- 5  82 "                    " bg=Indexed(237)
- 5 102 "error" fg=Indexed(245) bg=Indexed(237)
- 5 107 "       " bg=Indexed(237)
- 5 114 "2d  " fg=Indexed(245) bg=Indexed(237)
- 5 118 " チーム経由で再依頼された PR              " bg=Indexed(237)
+ 5  82 "                       " bg=Indexed(237)
+ 5 105 "error" fg=Indexed(245) bg=Indexed(237)
+ 5 110 "       " bg=Indexed(237)
+ 5 117 "2d  " fg=Indexed(245) bg=Indexed(237)
+ 5 121 " チーム経由で再依頼された PR           " bg=Indexed(237)
  6   9 "Ready   " fg=Green
  6  18 "-      " fg=Indexed(245)
  6  26 "0     " fg=Indexed(245)
@@ -51,8 +51,8 @@ expression: styles(&term)
  6  38 "-13" fg=Red
  6  61 "承認済    " fg=Green
  6  77 "✓1 " fg=Green
- 6  91 "● 差分あり" fg=Magenta
- 6 114 "2d  " fg=Indexed(245)
+ 6  94 "● 差分あり" fg=Magenta
+ 6 117 "2d  " fg=Indexed(245)
  7   9 "Ready   " fg=Green
  7  18 "-      " fg=Indexed(245)
  7  26 "0     " fg=Indexed(245)
@@ -60,7 +60,7 @@ expression: styles(&term)
  7  38 "-14" fg=Red
  7  61 "変更要求  " fg=Red
  7  77 "未設定 " fg=Yellow
- 7 114 "2d  " fg=Indexed(245)
+ 7 117 "2d  " fg=Indexed(245)
  8   9 "Ready   " fg=Green
  8  18 "-      " fg=Indexed(245)
  8  26 "0     " fg=Indexed(245)
@@ -68,7 +68,7 @@ expression: styles(&term)
  8  38 "-15" fg=Red
  8  61 "コメント済" fg=Indexed(245)
  8  77 "未設定 " fg=Yellow
- 8 114 "2d  " fg=Indexed(245)
+ 8 117 "2d  " fg=Indexed(245)
  9   9 "Ready   " fg=Green
  9  18 "-      " fg=Indexed(245)
  9  26 "0     " fg=Indexed(245)
@@ -76,7 +76,7 @@ expression: styles(&term)
  9  38 "-16" fg=Red
  9  61 "レビュー済" fg=Indexed(245)
  9  77 "未設定 " fg=Yellow
- 9 114 "2d  " fg=Indexed(245)
+ 9 117 "2d  " fg=Indexed(245)
 19   0 " 詳細 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────" fg=Indexed(245)
 20   0 "#12 " BOLD
 21   0 "branch: " fg=Indexed(245)

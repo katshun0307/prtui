@@ -189,6 +189,7 @@ mod tests {
         Reviewer {
             name: name.into(),
             state,
+            requested_at: None,
         }
     }
 

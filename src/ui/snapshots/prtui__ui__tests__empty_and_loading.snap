@@ -5,7 +5,7 @@ expression: screen(&terminal(&mut s))
  o/r /src/r  branch: feat-a    未コミットの変更あり
   1 自分 (4)  2 レビュー (6)  3 マージ予定 (0)
  PR 0 件 (更新中…) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-#      状態     CI      未解決 main  差分         Reviewer      Author       Assignee     Local      Devin       更新 タイトル
+#      状態     CI      未解決 main  差分         Reviewer         Author       Assignee     Local      Devin       更新 タイトル
 
 
 

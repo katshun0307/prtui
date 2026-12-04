@@ -403,6 +403,7 @@ mod tests {
         Reviewer {
             name: name.into(),
             state,
+            requested_at: None,
         }
     }
 
@@ -492,7 +493,10 @@ mod tests {
         ];
         c.reviewers = vec![
             reviewer("carol", ReviewerState::ChangesRequested),
-            reviewer("dave", ReviewerState::Requested),
+            Reviewer {
+                requested_at: Some(days_ago(3)),
+                ..reviewer("dave", ReviewerState::Requested)
+            },
         ];
         c.behind_main = Some(5);
         c.threads_total = 1;

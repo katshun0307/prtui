@@ -164,6 +164,7 @@ mod tests {
         p.reviewers = vec![Reviewer {
             name: "alice".into(),
             state: ReviewerState::Approved,
+            requested_at: None,
         }];
         assert!(merge_warnings(&p, &[p.clone()]).is_empty());
     }
@@ -187,10 +188,12 @@ mod tests {
             Reviewer {
                 name: "alice".into(),
                 state: ReviewerState::ChangesRequested,
+                requested_at: None,
             },
             Reviewer {
                 name: "bob".into(),
                 state: ReviewerState::Requested,
+                requested_at: None,
             },
         ];
         p.threads_open = 2;

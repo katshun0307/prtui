@@ -8,13 +8,11 @@ pub(crate) const QUERY: &str = concat!(
 );
 
 /// レビュータブ. 依頼中とレビュー済みを 2 つの alias で取り, 自分の立場を出すため viewer も取る.
-/// 依頼中側は依頼を受けた時刻を出すため `fragment_requested.graphql` も取る.
 /// チーム経由の依頼を自分の所属チームに絞るため, repo の owner が組織なら自分の所属チームも取る.
 /// `role` は viewer の立場での絞り込みで, maintainer の扱いが不明なので MEMBER と ADMIN を両方取る
 pub(crate) const QUERY_REVIEW: &str = concat!(
     include_str!("review.graphql"),
-    include_str!("fragment_pr.graphql"),
-    include_str!("fragment_requested.graphql")
+    include_str!("fragment_pr.graphql")
 );
 
 /// 追加のタブ. 検索クエリはタブの設定から組み立てる

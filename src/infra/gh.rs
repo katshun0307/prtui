@@ -588,7 +588,7 @@ mod tests {
         let args = fetch_reviews_args("o/r").unwrap();
         assert!(args[3].starts_with("query="));
         assert!(args[3].contains("fragment pr on PullRequest"));
-        assert!(args[3].contains("fragment requested on PullRequest"));
+        assert!(args[3].contains("REVIEW_REQUESTED_EVENT"));
         assert_eq!(
             field(&args, "requested"),
             "repo:o/r is:pr is:open -author:@me review-requested:@me"

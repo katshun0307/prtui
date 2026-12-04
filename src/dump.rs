@@ -192,11 +192,14 @@ fn linear_tab(issues: &[Issue], prs: &[Pr], local: &LocalState) -> String {
     out
 }
 
-/// `login:状態` をカンマでつなぐ
+/// `login:状態` をカンマでつなぐ. 依頼時刻が分かる依頼中の reviewer は `@経過時間` を付ける
 fn reviewers(p: &Pr) -> String {
     p.reviewers
         .iter()
-        .map(|r| format!("{}:{:?}", r.name, r.state))
+        .map(|r| match r.requested_at {
+            Some(t) => format!("{}:{:?}@{}", r.name, r.state, ui::format::ago(t)),
+            None => format!("{}:{:?}", r.name, r.state),
+        })
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -223,6 +226,7 @@ mod tests {
         Reviewer {
             name: name.into(),
             state,
+            requested_at: None,
         }
     }
 
@@ -362,7 +366,10 @@ mod tests {
     fn custom_lines() {
         let mut a = pr(21, "feat-a", "main", "誰にも割り当てていない PR");
         a.author = "alice".into();
-        a.reviewers = vec![reviewer("bob", ReviewerState::Requested)];
+        a.reviewers = vec![Reviewer {
+            requested_at: Some(days_ago(3)),
+            ..reviewer("bob", ReviewerState::Requested)
+        }];
         let mut b = pr(22, "feat-q", "main", "2 人に割り当てた PR");
         b.assignees = vec!["bob".into(), "carol".into()];
         b.behind_main = Some(12);

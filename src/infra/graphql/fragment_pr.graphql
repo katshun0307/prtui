@@ -8,6 +8,12 @@ fragment pr on PullRequest {
     ... on User { login }
     ... on Team { slug }
   } } }
+  timelineItems(last:50, itemTypes:[REVIEW_REQUESTED_EVENT]) { nodes {
+    ... on ReviewRequestedEvent { createdAt requestedReviewer {
+      ... on User { login }
+      ... on Team { slug }
+    } }
+  } }
   latestReviews(first:20) { nodes { state author { __typename login } } }
   reviewThreads(first:100) { nodes { isResolved } }
   headRef { compare(headRef:"main") { aheadBy } }

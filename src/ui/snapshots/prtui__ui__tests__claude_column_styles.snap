@@ -2,10 +2,10 @@
 source: src/ui/mod.rs
 expression: "col.join(\"\\n\")"
 ---
- 4  72 "● 最新    " fg=Cyan bg=Indexed(237)
- 4  95 "●2  " fg=Yellow bg=Indexed(237)
+ 4  75 "● 最新    " fg=Cyan bg=Indexed(237)
+ 4  98 "●2  " fg=Yellow bg=Indexed(237)
  5  24 "● 1/2  " fg=Yellow
- 5  95 "◐1  " fg=Cyan
- 6  61 "●1 " fg=Yellow
+ 5  98 "◐1  " fg=Cyan
+ 6  61 "●1 3d " fg=Yellow
 22  48 "● " fg=Rgb(162, 238, 239)
 22  59 "● " fg=Rgb(112, 87, 255)
