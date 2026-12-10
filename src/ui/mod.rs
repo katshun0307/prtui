@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use crate::app::{AppState, Screen};
 use crate::domain::devin::{DevinSession, DevinStatus};
 use crate::domain::label::Label;
+use crate::domain::pr::Pr;
 
 mod chat;
 mod claude;
@@ -315,13 +316,17 @@ fn footer_line(state: &AppState) -> Line<'static> {
         ("r", "更新"),
         ("q", "終了"),
     ];
-    let keys = if state.list().issues.is_some() && state.selected().is_none() {
-        ISSUE
+    let mut keys = if state.list().issues.is_some() && state.selected().is_none() {
+        ISSUE.to_vec()
     } else if state.tab.is_readonly() {
-        REVIEW
+        REVIEW.to_vec()
     } else {
-        MINE
+        MINE.to_vec()
     };
+    // 自分が assignee の PR は他人の PR でもマージできる. checkout とコピーの後に置く
+    if state.tab.is_readonly() && state.selected().is_some_and(Pr::assigned_to_me) {
+        keys.insert(2, ("M", "マージ"));
+    }
     // 数字キーは 9 までのタブにしか届かない
     let tab_key = format!("Tab/1-{}", state.tabs().len().min(9));
     // 一覧の中を動くキーは, 幅が足りず後ろが切れても見えるよう先頭に置く
@@ -333,7 +338,7 @@ fn footer_line(state: &AppState) -> Line<'static> {
         _ => true,
     };
     let mut spans = vec![Span::raw(" ")];
-    for &(key, label) in head.iter().chain(keys).filter(|(k, _)| configured(k)) {
+    for &(key, label) in head.iter().chain(&keys).filter(|(k, _)| configured(k)) {
         spans.push(Span::raw(key.to_string()).cyan());
         spans.push(Span::raw(format!(" {label}  ")).fg(DIM));
     }
@@ -523,6 +528,7 @@ mod tests {
             last,
             via_teams: vec![],
             requested_at: None,
+            assigned: false,
         })
     }
 
@@ -801,6 +807,17 @@ mod tests {
         s.custom[0].list.replace(vec![]);
         s.custom[0].list.loading = true;
         insta::assert_snapshot!(screen(&terminal(&mut s)));
+    }
+
+    /// レビュータブでは自分が assignee の PR を選んでいるときだけ M を出す
+    #[test]
+    fn review_footer_shows_merge_for_assigned() {
+        let mut s = state();
+        s.tab = Tab::Review;
+        s.review.table.select(Some(0));
+        assert!(!footer(&mut s).contains("M マージ"));
+        s.review.prs[0].my_review.as_mut().unwrap().assigned = true;
+        assert!(footer(&mut s).contains("Enter checkout  c コピー  M マージ"));
     }
 
     /// フッターは優先度の低いものから順に足して, 上書きされることも見る

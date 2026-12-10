@@ -225,6 +225,12 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
                         state.mine.loading = true;
                         effects.push(Effect::Fetch);
                     }
+                    // 1 件の取り直しは自分タブにしか反映しないので, レビュータブから消すには取り直す
+                    if !state.review.loading && state.review.prs.iter().any(|p| p.number == number)
+                    {
+                        state.review.loading = true;
+                        effects.push(Effect::FetchReviews);
+                    }
                     effects
                 }
                 Ok(MergeOutcome::Enqueued) => {
