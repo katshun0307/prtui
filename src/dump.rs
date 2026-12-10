@@ -317,6 +317,7 @@ mod tests {
                 last,
                 via_teams: vec![],
                 requested_at: None,
+                assigned: false,
             })
         };
         let mut a = pr(11, "feat-x", "main", "依頼された PR");

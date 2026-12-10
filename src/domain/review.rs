@@ -164,6 +164,7 @@ mod tests {
                 last: None,
                 via_teams: vec![],
                 requested_at: requested_at.map(day),
+                assigned: false,
             });
             p
         };

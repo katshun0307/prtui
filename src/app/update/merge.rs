@@ -76,11 +76,12 @@ mod tests {
     use pretty_assertions::assert_eq;
     use ratatui::crossterm::event::KeyCode;
 
-    use super::super::test_util::{code, key, message, pr, state};
+    use super::super::test_util::{code, key, message, pr, review_state, state};
     use crate::app::event::{Effect, Event, WatchUntil};
     use crate::app::state::MergeMenu;
     use crate::app::update::{handle_event, handle_key};
     use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
+    use crate::domain::pr::{MyReview, Pr};
 
     fn settings() -> MergeSettings {
         MergeSettings::new(
@@ -187,6 +188,67 @@ mod tests {
             ("#2 はコンフリクトしているのでマージできない", true)
         );
         assert!(s.merge_menu().is_none());
+    }
+
+    fn assigned(n: u64, assigned: bool) -> Pr {
+        let mut p = pr(n);
+        p.my_review = Some(MyReview {
+            requested: true,
+            last: None,
+            via_teams: vec![],
+            requested_at: None,
+            assigned,
+        });
+        p
+    }
+
+    /// レビュータブでは自分が assignee の PR だけマージできる. 自分タブに無くても確認画面に出す
+    #[test]
+    fn review_tab_merges_only_assigned() {
+        let mut s = review_state(vec![], vec![assigned(10, true), assigned(11, false)]);
+        s.merge_settings = Some(settings());
+        handle_key(&mut s, key('2'));
+        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert_eq!(s.merge_pr().map(|p| p.number), Some(10));
+        assert_eq!(
+            handle_key(&mut s, key('s')),
+            vec![Effect::Merge {
+                number: 10,
+                method: MergeMethod::Squash,
+                head_oid: "oid10".into(),
+            }]
+        );
+
+        s.busy = None;
+        handle_key(&mut s, key('j'));
+        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(s.merge_menu().is_none());
+        assert_eq!(message(&s), ("M はレビュータブでは使えない", true));
+    }
+
+    /// レビュータブにある PR をマージしたら, 1 件の取り直しが反映されないレビュータブも取り直す
+    #[test]
+    fn merged_from_review_tab_refetches_reviews() {
+        let mut s = review_state(vec![], vec![assigned(10, true)]);
+        assert_eq!(
+            handle_event(
+                &mut s,
+                Event::Merged {
+                    number: 10,
+                    method: MergeMethod::Squash,
+                    res: Ok(MergeOutcome::Merged),
+                }
+            ),
+            vec![
+                Effect::Watch {
+                    number: 10,
+                    until: WatchUntil::Gone,
+                },
+                Effect::Fetch,
+                Effect::FetchReviews,
+            ]
+        );
+        assert!(s.review.loading);
     }
 
     #[test]

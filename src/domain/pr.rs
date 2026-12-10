@@ -82,6 +82,9 @@ pub struct MyReview {
     /// 今の依頼 (再依頼なら最後の依頼) を受けた時刻. 依頼中でないか, timeline に見つからなければ None
     #[serde(default)]
     pub requested_at: Option<DateTime<Utc>>,
+    /// 自分が assignee に入っている. author でなくてもレビュータブから `M` でマージできるようにする
+    #[serde(default)]
+    pub assigned: bool,
 }
 
 impl MyReview {
@@ -115,6 +118,11 @@ impl Pr {
     /// SKIPPED を除いたチェック数.
     pub fn effective_checks(&self) -> usize {
         self.checks.len() - self.count_checks(CheckState::Skipped)
+    }
+
+    /// レビュータブの PR で, 自分が assignee に入っている. 他人の PR でもマージを任されているとみなす
+    pub fn assigned_to_me(&self) -> bool {
+        self.my_review.as_ref().is_some_and(|m| m.assigned)
     }
 
     pub fn count_reviewers(&self, state: ReviewerState) -> usize {
@@ -225,6 +233,7 @@ mod tests {
                 last,
                 via_teams: vec![],
                 requested_at: None,
+                assigned: false,
             }
             .label()
         };

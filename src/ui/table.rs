@@ -522,6 +522,7 @@ mod tests {
                 last,
                 via_teams: vec![],
                 requested_at: None,
+                assigned: false,
             })
         };
         assert_eq!(fg(true, None), Color::Yellow);

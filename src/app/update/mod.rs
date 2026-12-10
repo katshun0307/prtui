@@ -11,6 +11,7 @@ use crate::domain::copy::{copy_items, issue_copy_items};
 use crate::domain::devin::review_url;
 use crate::domain::linear::{issue_url, linear_issue_key};
 use crate::domain::op::PrOp;
+use crate::domain::pr::Pr;
 
 mod chat;
 mod claude;
@@ -161,8 +162,10 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
     if state.searching {
         return search::search_key(state, key);
     }
+    // 自分が assignee の PR はマージを任されているので, author でなくても M を通す
     if state.tab.is_readonly()
         && let KeyCode::Char(c @ ('u' | 'O' | 'D' | 'X' | 'R' | 'a' | 'M')) = key.code
+        && !(c == 'M' && state.selected().is_some_and(Pr::assigned_to_me))
     {
         state.error(format!(
             "{c} は{}タブでは使えない",

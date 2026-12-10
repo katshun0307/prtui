@@ -220,7 +220,8 @@ impl ReviewerMenu {
     }
 }
 
-/// `M` で開くマージの確認画面. 自分タブの Draft でもコンフリクトしてもいない PR だけが対象
+/// `M` で開くマージの確認画面. Draft でもコンフリクトしてもいない, 自分タブの PR か
+/// レビュータブで自分が assignee の PR が対象
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeMenu {
     pub number: u64,
@@ -407,7 +408,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    /// 他人の PR が混ざるタブ. PR を変える操作 (u, O, DD, XX, R, a, M) は自分タブでしか使わない
+    /// 他人の PR が混ざるタブ. PR を変える操作 (u, O, DD, XX, R, a, M) は自分タブでしか使わない.
+    /// 例外として, 自分が assignee の PR はレビュータブでも M でマージできる
     pub fn is_readonly(self) -> bool {
         self != Tab::Mine
     }
@@ -788,6 +790,13 @@ impl AppState {
     /// 自分タブの PR. 操作の対象を番号で引く
     pub fn pr(&self, n: u64) -> Option<&Pr> {
         self.mine.prs.iter().find(|p| p.number == n)
+    }
+
+    /// マージの確認画面の PR. 自分タブに無ければ, レビュータブ (自分が assignee の PR) から引く
+    pub fn merge_pr(&self) -> Option<&Pr> {
+        let n = self.merge_menu()?.number;
+        self.pr(n)
+            .or_else(|| self.review.prs.iter().find(|p| p.number == n))
     }
 
     /// ラベルの選択画面に並べる選択肢. 開いていなければ空

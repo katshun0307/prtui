@@ -111,11 +111,16 @@ fn my_review(r: &RawPr, viewer: &str, my_teams: &HashSet<String>, requested: boo
     } else {
         None
     };
+    let assigned = r
+        .assignees
+        .as_ref()
+        .is_some_and(|n| n.nodes.iter().any(|a| a.login.eq_ignore_ascii_case(viewer)));
     MyReview {
         requested,
         last,
         via_teams,
         requested_at,
+        assigned,
     }
 }
 
@@ -935,6 +940,7 @@ mod tests {
             last,
             via_teams: teams.iter().map(|t| t.to_string()).collect(),
             requested_at: at.map(|s| s.parse().unwrap()),
+            assigned: false,
         };
         assert_eq!(
             got,
@@ -960,5 +966,24 @@ mod tests {
                 (4, mine(false, None, &[], None)),
             ]
         );
+    }
+
+    /// assignee に自分が居ればマージできる PR とみなす. login は大文字小文字を区別しない
+    #[test]
+    fn parse_review_sets_assigned() {
+        let json = r#"{"data":{
+            "viewer":{"login":"Me"},
+            "requested":{"nodes":[
+                {"number":1,"state":"OPEN","assignees":{"nodes":[{"login":"bob"},{"login":"me"}]}},
+                {"number":2,"state":"OPEN","assignees":{"nodes":[{"login":"bob"}]}}
+            ]},
+            "reviewed":{"nodes":[{"number":3,"state":"OPEN"}]}
+        }}"#;
+        let got: Vec<(u64, bool)> = parse_review(json)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.number, p.assigned_to_me()))
+            .collect();
+        assert_eq!(got, vec![(1, true), (2, false), (3, false)]);
     }
 }
