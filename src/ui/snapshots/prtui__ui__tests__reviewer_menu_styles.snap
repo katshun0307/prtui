@@ -6,9 +6,11 @@ expression: "popup.join(\"\\n\")"
 12  44 "▏" fg=Cyan
 13  41 " [~] " fg=Green
 13  46 "◆ backend  " BOLD
-13  57 "alice, carol, erin" fg=Indexed(245)
+13  57 "alice" fg=Indexed(245)
+13  62 " ✔" fg=Green
+13  64 ", carol, erin" fg=Indexed(245)
 14  41 " [ ] " fg=Indexed(245)
-14  57 "✓ 承認" fg=Green
+14  57 "✔ 承認" fg=Green
 15  41 " [+] " fg=Green bg=Indexed(237) BOLD
 15  46 "  bob      " bg=Indexed(237)
 15  57 "コメント" fg=Indexed(245) bg=Indexed(237)

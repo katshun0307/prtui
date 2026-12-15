@@ -35,6 +35,22 @@ fn fetched_list(list: &mut PrList, res: anyhow::Result<Vec<Pr>>) -> Vec<Effect> 
     }
 }
 
+/// 1 件取り直した PR #n を自分タブで差し替える. None なら open でなくなったので一覧から消す
+pub(super) fn replace_one(state: &mut AppState, n: u64, pr: Option<Pr>) -> Vec<Effect> {
+    // drain すると replace_prs が選択中の PR を引けなくなるので複製する
+    let mut prs: Vec<Pr> = state
+        .mine
+        .prs
+        .iter()
+        .filter(|p| p.number != n)
+        .cloned()
+        .collect();
+    prs.extend(pr);
+    state.mine.replace(arrange(prs));
+    reviewer::clamp_cursor(state);
+    vec![Effect::SaveCache]
+}
+
 pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
     match ev {
         Event::ClaudePrepared { number, res } => claude::prepared(state, number, res),
@@ -118,20 +134,7 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
         Event::Reloaded(n, res) => {
             state.syncing.remove(&n);
             match *res {
-                Ok(pr) => {
-                    // drain すると replace_prs が選択中の PR を引けなくなるので複製する
-                    let mut prs: Vec<Pr> = state
-                        .mine
-                        .prs
-                        .iter()
-                        .filter(|p| p.number != n)
-                        .cloned()
-                        .collect();
-                    prs.extend(pr);
-                    state.mine.replace(arrange(prs));
-                    reviewer::clamp_cursor(state);
-                    vec![Effect::SaveCache]
-                }
+                Ok(pr) => replace_one(state, n, pr),
                 Err(e) => {
                     state.error(format!("#{n} の再取得失敗: {e}"));
                     vec![]
@@ -501,17 +504,25 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
             }
             vec![]
         }
+        Event::CheckedReviewers {
+            number,
+            targets,
+            approved,
+            res,
+        } => reviewer::checked(state, number, targets, approved, *res),
         Event::RequestedReviews {
             number: n,
             targets,
+            skipped,
             res,
         } => {
             state.busy = None;
             match res {
                 Ok(_) => {
                     state.info(format!(
-                        "#{n} に {} の review を依頼した",
-                        targets.join(", ")
+                        "#{n} に {} の review を依頼した{}",
+                        targets.join(", "),
+                        reviewer::skipped_note(&skipped)
                     ));
                     vec![Effect::Watch {
                         number: n,
