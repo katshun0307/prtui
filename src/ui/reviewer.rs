@@ -6,13 +6,13 @@ use ratatui::widgets::{Block, Clear, List, ListItem, Paragraph};
 
 use super::{DIM, SELECTED_BG, popup_area};
 use crate::app::AppState;
-use crate::domain::pr::ReviewerState;
-use crate::domain::review::{ReviewerChoice, same_login};
+use crate::domain::pr::{Pr, ReviewerState};
+use crate::domain::review::{ReviewerChoice, same_login, state_of};
 
 /// 一覧の上に出す review 依頼の選択画面. 1 行目が絞り込みの入力, その下に組と個人を並べる.
 /// 印は 選んだ `[+]` (green), 組の一部だけ選んだ `[~]` (green), 依頼中 `[x]`, 選んでいない `[ ]` (DIM).
-/// 組は名前の前に `◆` を付けてメンバーを DIM で並べる. 個人は PR での今の状態を
-/// 詳細欄の reviewers と同じ配色で後ろに出す
+/// 組は名前の前に `◆` を付けてメンバーを DIM で並べ, 承認済みのメンバーの後ろに `✔` を付ける.
+/// 個人は PR での今の状態を詳細欄の reviewers と同じ配色で後ろに出す
 pub(super) fn draw_reviewer_menu(f: &mut Frame, state: &mut AppState, area: Rect) {
     let choices = state.reviewer_choices();
     let Some(menu) = state.reviewer_menu() else {
@@ -49,16 +49,18 @@ pub(super) fn draw_reviewer_menu(f: &mut Frame, state: &mut AppState, area: Rect
             };
             let text = name(c);
             let pad = " ".repeat(name_width - Span::raw(text.as_str()).width() + 2);
-            let (head, tail) = match c {
-                ReviewerChoice::Set { members, .. } => (
-                    Span::raw(format!("◆ {text}{pad}")).bold(),
-                    Span::raw(members.join(", ")).fg(DIM),
-                ),
-                ReviewerChoice::Person { state, .. } => {
-                    (Span::raw(format!("  {text}{pad}")), status(*state))
+            let mut spans = vec![mark];
+            match c {
+                ReviewerChoice::Set { members, .. } => {
+                    spans.push(Span::raw(format!("◆ {text}{pad}")).bold());
+                    spans.extend(member_spans(pr, members));
                 }
-            };
-            ListItem::new(Line::from(vec![mark, head, tail]))
+                ReviewerChoice::Person { state, .. } => {
+                    spans.push(Span::raw(format!("  {text}{pad}")));
+                    spans.push(status(*state));
+                }
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect();
 
@@ -98,11 +100,27 @@ pub(super) fn draw_reviewer_menu(f: &mut Frame, state: &mut AppState, area: Rect
     );
 }
 
-/// PR での今の状態. 詳細欄の reviewers と同じ配色
+/// 組のメンバーを DIM で並べ, 承認済みの人の後ろに green の `✔` を付ける.
+/// 組を選んでも承認済みの人には依頼しないので, 誰が外れるかを見せるため
+fn member_spans(pr: &Pr, members: &[String]) -> Vec<Span<'static>> {
+    let mut spans = vec![];
+    for (i, m) in members.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(", ").fg(DIM));
+        }
+        spans.push(Span::raw(m.clone()).fg(DIM));
+        if state_of(pr, m) == Some(ReviewerState::Approved) {
+            spans.push(Span::raw(" ✔").green());
+        }
+    }
+    spans
+}
+
+/// PR での今の状態. 詳細欄の reviewers と同じ配色. 承認済みの印は組のメンバーと同じ `✔`
 fn status(state: Option<ReviewerState>) -> Span<'static> {
     match state {
         Some(ReviewerState::Requested) => Span::raw("依頼中").yellow(),
-        Some(ReviewerState::Approved) => Span::raw("✓ 承認").green(),
+        Some(ReviewerState::Approved) => Span::raw("✔ 承認").green(),
         Some(ReviewerState::ChangesRequested) => Span::raw("✗ 変更要求").red(),
         Some(ReviewerState::Commented) => Span::raw("コメント").fg(DIM),
         None => Span::raw(""),

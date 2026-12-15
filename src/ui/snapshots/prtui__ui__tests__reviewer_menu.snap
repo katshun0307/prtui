@@ -15,8 +15,8 @@ expression: screen(&term)
 
                                         ┌ review 依頼 #1 ──────────────────────────────────────────────────────────────┐
                                         │ > ▏                                                                          │
-                                        │ [~] ◆ backend  alice, carol, erin                                            │
-                                        │ [ ]   alice    ✓ 承認                                                        │
+                                        │ [~] ◆ backend  alice ✔, carol, erin                                          │
+                                        │ [ ]   alice    ✔ 承認                                                        │
                                         │ [+]   bob      コメント                                                      │
                                         │ [+]   carol                                                                  │
                                         │ [ ]   erin                                                                   │

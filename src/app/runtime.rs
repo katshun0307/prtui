@@ -207,11 +207,26 @@ impl App {
                     method,
                     res: p.gh.merge(number, method, &head_oid),
                 }),
-                Effect::RequestReviews { number, targets } => self.spawn(move |p| {
+                Effect::CheckReviewers {
+                    number,
+                    targets,
+                    approved,
+                } => self.spawn(move |p| Event::CheckedReviewers {
+                    number,
+                    targets,
+                    approved,
+                    res: Box::new(p.gh.fetch_pr(number)),
+                }),
+                Effect::RequestReviews {
+                    number,
+                    targets,
+                    skipped,
+                } => self.spawn(move |p| {
                     let res = p.gh.request_reviews(number, &targets);
                     Event::RequestedReviews {
                         number,
                         targets,
+                        skipped,
                         res,
                     }
                 }),
@@ -1081,6 +1096,38 @@ mod tests {
         // 差し替えた一覧はキャッシュにも書く
         let saved = f.cache.cache.lock().unwrap().clone().expect("saved");
         assert_eq!(saved.prs.len(), 2);
+    }
+
+    /// 依頼の直前に取り直し, 承認済みになっていた bob を外して carol にだけ依頼する
+    #[test]
+    fn check_reviewers_fetches_then_requests_remaining() {
+        use crate::domain::pr::{Reviewer, ReviewerState};
+        let f = Fakes::default();
+        let mut a = app(&f);
+        a.state.mine.prs = vec![pr(1)];
+        let mut fresh = pr(1);
+        fresh.reviewers = vec![Reviewer {
+            name: "bob".into(),
+            state: ReviewerState::Approved,
+            requested_at: None,
+        }];
+        f.gh.pr.lock().unwrap().push_back(Ok(Some(fresh)));
+        a.perform(vec![Effect::CheckReviewers {
+            number: 1,
+            targets: vec!["bob".into(), "carol".into()],
+            approved: vec![],
+        }]);
+        a.pump_blocking(1);
+        assert_eq!(a.state.pr(1).unwrap().reviewers.len(), 1);
+        a.pump_blocking(1);
+        assert_eq!(f.gh.calls()[..2], ["fetch_pr 1", "request_reviews 1 carol"]);
+        assert_eq!(
+            message(&a.state),
+            (
+                "#1 に carol の review を依頼した. bob は依頼中か承認済みになっていたので外した",
+                false
+            )
+        );
     }
 
     #[test]

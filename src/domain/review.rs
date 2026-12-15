@@ -42,13 +42,30 @@ pub fn review_targets<'a>(pr: &Pr, reviewers: &'a [String]) -> Vec<&'a str> {
         .collect()
 }
 
+/// 依頼の直前に取り直した PR で, 送る相手 targets を送る人と外す人に分ける.
+/// 依頼中になった人と, 承認済みになった人を外す. approved は選んだときに承認済みと
+/// 見えていた人で, 個人の行で選んで再依頼するのでそのまま送る.
+/// 手元の PR が古いまま, 依頼も承認も済んだ人に再依頼しないため
+pub fn recheck_targets(
+    pr: &Pr,
+    targets: &[String],
+    approved: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let ok = review_targets(pr, targets);
+    targets.iter().cloned().partition(|t| {
+        ok.iter().any(|o| same_login(o, t))
+            && (state_of(pr, t) != Some(ReviewerState::Approved)
+                || approved.iter().any(|a| same_login(a, t)))
+    })
+}
+
 /// GitHub の login は大文字小文字を区別しない
 pub fn same_login(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
 /// PR での今の状態. PR に居なければ None
-fn state_of(pr: &Pr, login: &str) -> Option<ReviewerState> {
+pub fn state_of(pr: &Pr, login: &str) -> Option<ReviewerState> {
     pr.reviewers
         .iter()
         .find(|r| same_login(&r.name, login))
@@ -68,16 +85,21 @@ pub enum ReviewerChoice {
 }
 
 impl ReviewerChoice {
-    /// 選んだときに依頼する login. 既に依頼中の人は除く
+    /// 選んだときに依頼する login. 既に依頼中の人は除く. 組からは承認済みの人も除く.
+    /// 組の行には誰が承認済みかが出ないので, 組を選んで承認済みの人に気づかず再依頼しないため.
+    /// 承認済みの人への再依頼は個人の行を選んだときだけ行う
     pub fn targets(&self, pr: &Pr) -> Vec<String> {
-        let members = match self {
-            ReviewerChoice::Set { members, .. } => members.as_slice(),
-            ReviewerChoice::Person { login, .. } => std::slice::from_ref(login),
-        };
-        review_targets(pr, members)
-            .into_iter()
-            .map(String::from)
-            .collect()
+        match self {
+            ReviewerChoice::Set { members, .. } => review_targets(pr, members)
+                .into_iter()
+                .filter(|l| state_of(pr, l) != Some(ReviewerState::Approved))
+                .map(String::from)
+                .collect(),
+            ReviewerChoice::Person { login, .. } => review_targets(pr, std::slice::from_ref(login))
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        }
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -148,7 +170,9 @@ pub fn reviewer_choices(
 mod tests {
     use pretty_assertions::assert_eq;
 
-    use super::{ReviewerChoice, arrange_reviews, review_targets, reviewer_choices};
+    use super::{
+        ReviewerChoice, arrange_reviews, recheck_targets, review_targets, reviewer_choices,
+    };
     use crate::domain::local::ReviewerSet;
     use crate::domain::pr::{MyReview, Pr, Reviewer, ReviewerState};
 
@@ -304,9 +328,15 @@ mod tests {
         let p = reviewed_pr();
         let backend = ReviewerChoice::Set {
             name: "backend".into(),
-            members: strings(&["alice", "bob", "carol"]),
+            members: strings(&["alice", "bob", "carol", "Dave"]),
         };
+        // 組からは依頼中の alice と承認済みの dave を除く
         assert_eq!(backend.targets(&p), strings(&["bob", "carol"]));
+        // 個人の行で選べば承認済みの人にも再依頼する
+        assert_eq!(
+            person("dave", Some(ReviewerState::Approved)).targets(&p),
+            strings(&["dave"])
+        );
         assert!(
             person("Alice", Some(ReviewerState::Requested))
                 .targets(&p)
@@ -315,6 +345,23 @@ mod tests {
         assert_eq!(
             person("carol", Some(ReviewerState::Commented)).targets(&p),
             strings(&["carol"])
+        );
+    }
+
+    /// 取り直した PR で alice は依頼中, carol はコメントのみ, dave は承認済み
+    #[test]
+    fn recheck_drops_requested_and_newly_approved() {
+        let p = reviewed_pr();
+        let targets = strings(&["alice", "bob", "carol", "DAVE"]);
+        // dave が承認済みと見えていなかった
+        assert_eq!(
+            recheck_targets(&p, &targets, &[]),
+            (strings(&["bob", "carol"]), strings(&["alice", "DAVE"]))
+        );
+        // dave が承認済みと見えていて選んだ
+        assert_eq!(
+            recheck_targets(&p, &targets, &strings(&["dave"])),
+            (strings(&["bob", "carol", "DAVE"]), strings(&["alice"]))
         );
     }
 }

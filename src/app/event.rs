@@ -81,10 +81,18 @@ pub enum Event {
         number: u64,
         res: Result<String>,
     },
-    /// review を依頼した結果. targets は依頼した相手
+    /// review 依頼の直前に PR を取り直した結果. targets と approved は `Effect::CheckReviewers` のまま
+    CheckedReviewers {
+        number: u64,
+        targets: Vec<String>,
+        approved: Vec<String>,
+        res: Box<Result<Option<Pr>>>,
+    },
+    /// review を依頼した結果. targets は依頼した相手, skipped は取り直して外した相手
     RequestedReviews {
         number: u64,
         targets: Vec<String>,
+        skipped: Vec<String>,
         res: Result<String>,
     },
     /// PR のラベルを付け外した結果. add と remove は依頼した差分
@@ -167,10 +175,19 @@ pub enum Effect {
         method: MergeMethod,
         head_oid: String,
     },
-    /// targets に review を依頼する. レビュー済みの人には再依頼になる
+    /// review 依頼の前に PR を 1 件取り直す. 結果で送る相手を絞り直してから依頼する.
+    /// approved は選んだときに承認済みと見えていた相手 (`recheck_targets` を参照)
+    CheckReviewers {
+        number: u64,
+        targets: Vec<String>,
+        approved: Vec<String>,
+    },
+    /// targets に review を依頼する. レビュー済みの人には再依頼になる.
+    /// skipped は取り直して外した相手で, 結果の表示にだけ使う
     RequestReviews {
         number: u64,
         targets: Vec<String>,
+        skipped: Vec<String>,
     },
     LinearReview(u64),
     /// 操作が GitHub に反映されるまで PR を 1 件だけ取り直す
