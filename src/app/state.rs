@@ -792,11 +792,37 @@ impl AppState {
         self.mine.prs.iter().find(|p| p.number == n)
     }
 
-    /// マージの確認画面の PR. 自分タブに無ければ, レビュータブ (自分が assignee の PR) から引く
+    /// 自分がマージしてよい PR. 自分が author か assignee の PR だけで, 自分タブ (`author:@me` と
+    /// `assignee:@me` で取る) か, レビュータブで自分が assignee の PR から引く
+    pub fn mergeable_pr(&self, n: u64) -> Option<&Pr> {
+        self.pr(n).or_else(|| {
+            self.review
+                .prs
+                .iter()
+                .find(|p| p.number == n && p.assigned_to_me())
+        })
+    }
+
+    /// マージの確認画面の PR
     pub fn merge_pr(&self) -> Option<&Pr> {
-        let n = self.merge_menu()?.number;
-        self.pr(n)
-            .or_else(|| self.review.prs.iter().find(|p| p.number == n))
+        self.mergeable_pr(self.merge_menu()?.number)
+    }
+
+    /// PR `n` の操作の結果を出す. PR ビューを開いていればそのフッターにも出す.
+    /// 一覧のフッターは PR ビューに隠れて見えないため
+    pub fn report(&mut self, n: u64, text: String, is_error: bool) {
+        if let Some(view) = self.pr_view_for(n) {
+            if is_error {
+                view.error = Some(text.clone());
+            } else {
+                view.notice = Some(text.clone());
+            }
+        }
+        if is_error {
+            self.error(text);
+        } else {
+            self.info(text);
+        }
     }
 
     /// ラベルの選択画面に並べる選択肢. 開いていなければ空

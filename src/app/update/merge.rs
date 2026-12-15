@@ -1,4 +1,4 @@
-//! `M` のマージの確認画面. 方法のキー (s / m / r) か, 既定の方法の Enter でマージし,
+//! PR ビューの `M` のマージの確認画面. 方法のキー (s / m / r) か, 既定の方法の Enter でマージし,
 //! 他のキーで取りやめる. repo で許可された方法は初めて開いたときに取る
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -7,23 +7,34 @@ use crate::app::event::Effect;
 use crate::app::state::{AppState, MergeMenu};
 use crate::domain::merge::{MergeMethod, MergeSettings};
 
-/// 選択中の PR の確認画面を開く. Draft とコンフリクトしている PR は GitHub がマージしないので開かない
-pub(super) fn open_merge(state: &mut AppState) -> Vec<Effect> {
+/// PR `n` の確認画面を開く. 自分が author か assignee の PR だけが対象.
+/// Draft とコンフリクトしている PR は GitHub がマージしないので開かない
+pub(super) fn open_merge(state: &mut AppState, n: u64) -> Vec<Effect> {
     if state.busy.is_some() {
         return vec![];
     }
-    let Some(pr) = state.selected() else {
+    let Some(pr) = state.mergeable_pr(n) else {
+        state.report(
+            n,
+            format!("#{n} は自分が author でも assignee でもないのでマージできない"),
+            true,
+        );
         return vec![];
     };
-    let n = pr.number;
     if pr.is_draft {
-        state.error(format!(
-            "#{n} は Draft なのでマージできない. O で open にする"
-        ));
+        state.report(
+            n,
+            format!("#{n} は Draft なのでマージできない. 一覧の O で open にする"),
+            true,
+        );
         return vec![];
     }
     if pr.is_conflicting() {
-        state.error(format!("#{n} はコンフリクトしているのでマージできない"));
+        state.report(
+            n,
+            format!("#{n} はコンフリクトしているのでマージできない"),
+            true,
+        );
         return vec![];
     }
     let menu = MergeMenu {
@@ -48,7 +59,11 @@ pub(super) fn merge_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         .as_ref()
         .and_then(|s| chosen(s, key.code));
     let Some(method) = method else {
-        state.info(format!("#{} のマージを取りやめた", menu.number));
+        state.report(
+            menu.number,
+            format!("#{} のマージを取りやめた", menu.number),
+            false,
+        );
         return vec![];
     };
     state.busy = Some(format!(
@@ -76,8 +91,9 @@ mod tests {
     use pretty_assertions::assert_eq;
     use ratatui::crossterm::event::KeyCode;
 
-    use super::super::test_util::{code, key, message, pr, review_state, state};
+    use super::super::test_util::{code, custom_state, key, message, pr, review_state, state};
     use crate::app::event::{Effect, Event, WatchUntil};
+    use crate::app::state::AppState;
     use crate::app::state::MergeMenu;
     use crate::app::update::{handle_event, handle_key};
     use crate::domain::merge::{MergeMethod, MergeOutcome, MergeSettings};
@@ -90,13 +106,27 @@ mod tests {
         )
     }
 
+    /// 選択中の PR の PR ビューを開いていなければ開き, `M` を押す
+    fn press_merge(s: &mut AppState) -> Vec<Effect> {
+        if s.pr_view().is_none() {
+            handle_key(s, key('p'));
+        }
+        handle_key(s, key('M'))
+    }
+
+    /// マージは PR ビューでだけ受け, 一覧の M は案内を出すだけ
+    #[test]
+    fn list_does_not_merge() {
+        let mut s = state(vec![pr(1)]);
+        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(s.merge_menu().is_none());
+        assert_eq!(message(&s), ("M は PR ビュー (p) で使う", true));
+    }
+
     #[test]
     fn open_fetches_settings_once() {
         let mut s = state(vec![pr(1)]);
-        assert_eq!(
-            handle_key(&mut s, key('M')),
-            vec![Effect::FetchMergeSettings]
-        );
+        assert_eq!(press_merge(&mut s), vec![Effect::FetchMergeSettings]);
         assert_eq!(
             s.merge_menu(),
             Some(&MergeMenu {
@@ -111,7 +141,7 @@ mod tests {
 
         // 2 回目は取り直さない
         handle_key(&mut s, code(KeyCode::Esc));
-        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(press_merge(&mut s).is_empty());
         assert!(s.merge_menu().is_some());
     }
 
@@ -119,7 +149,7 @@ mod tests {
     fn method_key_merges_with_head() {
         let mut s = state(vec![pr(1)]);
         s.merge_settings = Some(settings());
-        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(press_merge(&mut s).is_empty());
         assert_eq!(
             handle_key(&mut s, key('s')),
             vec![Effect::Merge {
@@ -136,7 +166,7 @@ mod tests {
     fn enter_uses_default() {
         let mut s = state(vec![pr(1)]);
         s.merge_settings = Some(settings());
-        handle_key(&mut s, key('M'));
+        press_merge(&mut s);
         assert_eq!(
             handle_key(&mut s, code(KeyCode::Enter)),
             vec![Effect::Merge {
@@ -161,7 +191,7 @@ mod tests {
             let mut s = state(vec![pr(1)]);
             s.merge_settings = settings;
             s.merge_settings_loading = s.merge_settings.is_none();
-            handle_key(&mut s, key('M'));
+            press_merge(&mut s);
             assert!(handle_key(&mut s, k).is_empty(), "{k:?}");
             assert!(s.merge_menu().is_none());
             assert!(s.busy.is_none());
@@ -176,13 +206,14 @@ mod tests {
         let mut c = pr(2);
         c.mergeable = "CONFLICTING".into();
         let mut s = state(vec![d, c]);
-        assert!(handle_key(&mut s, key('M')).is_empty());
-        assert_eq!(
-            message(&s),
-            ("#1 は Draft なのでマージできない. O で open にする", true)
-        );
+        assert!(press_merge(&mut s).is_empty());
+        let text = "#1 は Draft なのでマージできない. 一覧の O で open にする";
+        assert_eq!(message(&s), (text, true));
+        // 一覧のフッターは PR ビューに隠れるので, PR ビューにも出す
+        assert_eq!(s.pr_view().and_then(|v| v.error.as_deref()), Some(text));
+        handle_key(&mut s, code(KeyCode::Esc));
         handle_key(&mut s, key('j'));
-        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(press_merge(&mut s).is_empty());
         assert_eq!(
             message(&s),
             ("#2 はコンフリクトしているのでマージできない", true)
@@ -208,7 +239,7 @@ mod tests {
         let mut s = review_state(vec![], vec![assigned(10, true), assigned(11, false)]);
         s.merge_settings = Some(settings());
         handle_key(&mut s, key('2'));
-        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(press_merge(&mut s).is_empty());
         assert_eq!(s.merge_pr().map(|p| p.number), Some(10));
         assert_eq!(
             handle_key(&mut s, key('s')),
@@ -220,10 +251,37 @@ mod tests {
         );
 
         s.busy = None;
+        handle_key(&mut s, code(KeyCode::Esc));
         handle_key(&mut s, key('j'));
-        assert!(handle_key(&mut s, key('M')).is_empty());
+        assert!(press_merge(&mut s).is_empty());
         assert!(s.merge_menu().is_none());
-        assert_eq!(message(&s), ("M はレビュータブでは使えない", true));
+        assert_eq!(
+            message(&s),
+            (
+                "#11 は自分が author でも assignee でもないのでマージできない",
+                true
+            )
+        );
+    }
+
+    /// どのタブから PR ビューを開いても, 自分が author か assignee の PR (自分タブにある PR) ならマージできる
+    #[test]
+    fn custom_tab_merges_own_pr() {
+        let mut s = custom_state(vec![pr(1)], vec![pr(1), pr(20)]);
+        s.merge_settings = Some(settings());
+        handle_key(&mut s, key('3'));
+        assert!(press_merge(&mut s).is_empty());
+        assert_eq!(s.merge_pr().map(|p| p.number), Some(1));
+        handle_key(&mut s, code(KeyCode::Esc));
+        assert_eq!(
+            s.pr_view().and_then(|v| v.notice.as_deref()),
+            Some("#1 のマージを取りやめた")
+        );
+
+        handle_key(&mut s, code(KeyCode::Esc));
+        handle_key(&mut s, key('j'));
+        assert!(press_merge(&mut s).is_empty());
+        assert!(s.merge_menu().is_none());
     }
 
     /// レビュータブにある PR をマージしたら, 1 件の取り直しが反映されないレビュータブも取り直す
@@ -254,7 +312,7 @@ mod tests {
     #[test]
     fn settings_error_closes_menu() {
         let mut s = state(vec![pr(1)]);
-        handle_key(&mut s, key('M'));
+        press_merge(&mut s);
         handle_event(
             &mut s,
             Event::FetchedMergeSettings(Err(anyhow::anyhow!("HTTP 502"))),
@@ -263,10 +321,7 @@ mod tests {
         assert!(!s.merge_settings_loading);
         assert_eq!(message(&s), ("マージ方法の取得失敗: HTTP 502", true));
         // 次に開いたら取り直す
-        assert_eq!(
-            handle_key(&mut s, key('M')),
-            vec![Effect::FetchMergeSettings]
-        );
+        assert_eq!(press_merge(&mut s), vec![Effect::FetchMergeSettings]);
     }
 
     #[test]

@@ -99,9 +99,9 @@ expression: styles(&term)
 29 101 " review 依頼  " fg=Indexed(245)
 29 115 "a" fg=Cyan
 29 116 " ラベル  " fg=Indexed(245)
-29 125 "M" fg=Cyan
-29 126 " マージ  " fg=Indexed(245)
-29 135 "p" fg=Cyan
-29 136 " 説明とコメント  " fg=Indexed(245)
-29 153 "d" fg=Cyan
-29 154 " diff " fg=Indexed(245)
+29 125 "p" fg=Cyan
+29 126 " 説明とコメント  " fg=Indexed(245)
+29 143 "d" fg=Cyan
+29 144 " diff  " fg=Indexed(245)
+29 151 "o" fg=Cyan
+29 152 " ブラウ" fg=Indexed(245)

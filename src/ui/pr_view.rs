@@ -5,14 +5,27 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::format::ago;
+use super::merge::MERGE_HINT;
 use super::{DIM, SELECTED_BG};
-use crate::app::{AppState, PrPage, PrView};
+use crate::app::{AppState, PrPage, PrView, Screen};
 use crate::domain::conversation::{Comment, Conversation, Entry, Verdict, tidy_body};
 use crate::domain::diff::{Diff, DiffLine, FileDiff, FileStatus, LineKind, Row};
 use crate::domain::markdown::{Mark, highlight};
 
 /// PR ビュー (説明とコメントか diff) を全画面に描く. scroll の上限と欄の高さを `PrView` に書く
 pub(super) fn draw_pr_view(f: &mut Frame, state: &mut AppState) {
+    let can_merge = state
+        .pr_view()
+        .is_some_and(|v| state.mergeable_pr(v.number).is_some());
+    // マージの確認画面と実行中の操作は一覧のフッターに出すものなので, PR ビューでも同じものを出す
+    let status = if matches!(state.top(), Some(Screen::Merge(_))) {
+        Some(Line::from(Span::raw(MERGE_HINT).yellow().bold()))
+    } else {
+        state
+            .busy
+            .as_ref()
+            .map(|b| Line::from(Span::raw(format!(" {b}")).yellow()))
+    };
     let Some(view) = state.pr_view_mut() else {
         return;
     };
@@ -35,7 +48,10 @@ pub(super) fn draw_pr_view(f: &mut Frame, state: &mut AppState) {
         PrPage::Diff => draw_diff(f, view, body),
     }
 
-    f.render_widget(footer_line(view), footer);
+    f.render_widget(
+        status.unwrap_or_else(|| footer_line(view, can_merge)),
+        footer,
+    );
 }
 
 /// 折り返した後の行で, スレッドの見出しの位置を `thread_rows` に書く (`]`/`[` で飛ぶ先)
@@ -354,8 +370,9 @@ fn md_style(m: Mark) -> Style {
     }
 }
 
-/// 送信中, レビューの選択, 取り直し中, エラー, 操作の結果, キー一覧の順に優先する
-fn footer_line(view: &PrView) -> Line<'static> {
+/// 送信中, レビューの選択, 取り直し中, エラー, 操作の結果, キー一覧の順に優先する.
+/// `M` は自分がマージしてよい PR (`can_merge`) のときだけ出す
+fn footer_line(view: &PrView, can_merge: bool) -> Line<'static> {
     if view.submitting {
         return Line::from(Span::raw(" レビューを送信中…").yellow());
     }
@@ -399,6 +416,7 @@ fn footer_line(view: &PrView) -> Line<'static> {
             ("d", "diff"),
             ("!", "レビュー"),
             ("e", "説明を編集"),
+            ("M", "マージ"),
             ("o", "ブラウザ"),
             ("r", "更新"),
             ("q", "戻る"),
@@ -411,13 +429,14 @@ fn footer_line(view: &PrView) -> Line<'static> {
             ("h/l", "横"),
             ("d", "説明とコメント"),
             ("!", "レビュー"),
+            ("M", "マージ"),
             ("o", "ブラウザ"),
             ("r", "更新"),
             ("q", "戻る"),
         ],
     };
     let mut spans = vec![Span::raw(" ")];
-    for &(key, label) in keys {
+    for &(key, label) in keys.iter().filter(|(k, _)| can_merge || *k != "M") {
         spans.push(Span::raw(key).cyan());
         spans.push(Span::raw(format!(" {label}  ")).fg(DIM));
     }
@@ -476,18 +495,18 @@ mod tests {
     fn footer_priority() {
         let mut v = PrView::new(&crate::domain::pr::Pr::fixture(1, "b1", "main"));
         v.fetching = false;
-        assert!(footer_line(&v).to_string().contains("! レビュー"));
+        assert!(footer_line(&v, false).to_string().contains("! レビュー"));
         v.notice = Some("#1 を承認した".into());
-        let line = footer_line(&v);
+        let line = footer_line(&v, false);
         assert_eq!(line.to_string(), " #1 を承認した");
         assert_eq!(line.spans[0].style.fg, Some(Color::Green));
         v.error = Some("取得失敗: x".into());
-        let line = footer_line(&v);
+        let line = footer_line(&v, false);
         assert_eq!(line.to_string(), " 取得失敗: x");
         assert_eq!(line.spans[0].style.fg, Some(Color::Red));
         // 初回の取得中は本文の欄に出すので, フッターに出すのは取り直しのときだけ
         v.fetching = true;
-        assert_eq!(footer_line(&v).to_string(), " 取得失敗: x");
+        assert_eq!(footer_line(&v, false).to_string(), " 取得失敗: x");
         v.conversation = Some(Conversation::new(
             String::new(),
             DateTime::from_timestamp(0, 0).unwrap(),
@@ -495,12 +514,12 @@ mod tests {
             vec![],
             0,
         ));
-        assert_eq!(footer_line(&v).to_string(), " 取得中…");
+        assert_eq!(footer_line(&v, false).to_string(), " 取得中…");
         v.choosing_review = true;
-        assert!(footer_line(&v).to_string().starts_with(" a 承認"));
+        assert!(footer_line(&v, false).to_string().starts_with(" a 承認"));
         v.saving_body = true;
-        assert_eq!(footer_line(&v).to_string(), " 説明を更新中…");
+        assert_eq!(footer_line(&v, false).to_string(), " 説明を更新中…");
         v.submitting = true;
-        assert_eq!(footer_line(&v).to_string(), " レビューを送信中…");
+        assert_eq!(footer_line(&v, false).to_string(), " レビューを送信中…");
     }
 }
