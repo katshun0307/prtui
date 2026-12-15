@@ -201,8 +201,11 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
                 Ok(settings) => state.merge_settings = Some(settings),
                 // 方法が分からなければ選べないので確認画面を閉じる. 次に開いたときに取り直す
                 Err(e) => {
-                    state.pop_merge_menu();
-                    state.error(format!("マージ方法の取得失敗: {e}"));
+                    let text = format!("マージ方法の取得失敗: {e}");
+                    match state.pop_merge_menu() {
+                        Some(menu) => state.report(menu.number, text, true),
+                        None => state.error(text),
+                    }
                 }
             }
             vec![]
@@ -215,7 +218,11 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
             state.busy = None;
             match res {
                 Ok(MergeOutcome::Merged) => {
-                    state.info(format!("#{number} を {} でマージした", method.label()));
+                    state.report(
+                        number,
+                        format!("#{number} を {} でマージした", method.label()),
+                        false,
+                    );
                     // stack の途中の PR なら下の PR もまとめてマージされるので, 全件も取り直す
                     let mut effects = vec![Effect::Watch {
                         number,
@@ -234,14 +241,14 @@ pub fn handle_event(state: &mut AppState, ev: Event) -> Vec<Effect> {
                     effects
                 }
                 Ok(MergeOutcome::Enqueued) => {
-                    state.info(format!("#{number} を merge queue に入れた"));
+                    state.report(number, format!("#{number} を merge queue に入れた"), false);
                     vec![Effect::Watch {
                         number,
                         until: WatchUntil::Immediately,
                     }]
                 }
                 Err(e) => {
-                    state.error(format!("#{number} のマージ失敗: {e:#}"));
+                    state.report(number, format!("#{number} のマージ失敗: {e:#}"), true);
                     // head が動いていて断られたときなどに最新を出す
                     vec![Effect::Watch {
                         number,

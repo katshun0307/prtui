@@ -6,7 +6,6 @@ use ratatui::text::{Line, Span};
 use crate::app::{AppState, Screen};
 use crate::domain::devin::{DevinSession, DevinStatus};
 use crate::domain::label::Label;
-use crate::domain::pr::Pr;
 
 mod chat;
 mod claude;
@@ -25,7 +24,7 @@ use copy::draw_copy_menu;
 use detail::detail_view;
 use format::ago;
 use label::draw_label_menu;
-use merge::draw_merge_menu;
+use merge::{MERGE_HINT, draw_merge_menu};
 use pr_view::draw_pr_view;
 use reviewer::draw_reviewer_menu;
 use table::draw_table;
@@ -246,9 +245,7 @@ fn footer_line(state: &AppState) -> Line<'static> {
     }
     // 一番上のポップアップの操作の案内
     let hint = match state.top() {
-        Some(Screen::Merge(_)) => {
-            Some(" 方法のキーでマージ  Enter 前回と同じ方法  他のキーで取りやめ")
-        }
+        Some(Screen::Merge(_)) => Some(MERGE_HINT),
         Some(Screen::Copy(_)) => Some(" コピーする項目のキーを押す. 他のキーで閉じる"),
         Some(Screen::Labels(_)) => Some(
             " 文字で絞り込み  ↑↓ 移動  Tab 付け外しを選ぶ  Enter 反映 (選んでいなければカーソルの項目を切り替え)  Esc 閉じる",
@@ -280,7 +277,6 @@ fn footer_line(state: &AppState) -> Line<'static> {
         ("XX", "close"),
         ("R", "review 依頼"),
         ("a", "ラベル"),
-        ("M", "マージ"),
         ("p", "説明とコメント"),
         ("d", "diff"),
         ("o", "ブラウザ"),
@@ -316,17 +312,13 @@ fn footer_line(state: &AppState) -> Line<'static> {
         ("r", "更新"),
         ("q", "終了"),
     ];
-    let mut keys = if state.list().issues.is_some() && state.selected().is_none() {
+    let keys = if state.list().issues.is_some() && state.selected().is_none() {
         ISSUE.to_vec()
     } else if state.tab.is_readonly() {
         REVIEW.to_vec()
     } else {
         MINE.to_vec()
     };
-    // 自分が assignee の PR は他人の PR でもマージできる. checkout とコピーの後に置く
-    if state.tab.is_readonly() && state.selected().is_some_and(Pr::assigned_to_me) {
-        keys.insert(2, ("M", "マージ"));
-    }
     // 数字キーは 9 までのタブにしか届かない
     let tab_key = format!("Tab/1-{}", state.tabs().len().min(9));
     // 一覧の中を動くキーは, 幅が足りず後ろが切れても見えるよう先頭に置く
@@ -809,15 +801,15 @@ mod tests {
         insta::assert_snapshot!(screen(&terminal(&mut s)));
     }
 
-    /// レビュータブでは自分が assignee の PR を選んでいるときだけ M を出す
+    /// 一覧のフッターには M を出さない. マージは PR ビューでだけ受ける
     #[test]
-    fn review_footer_shows_merge_for_assigned() {
+    fn list_footer_has_no_merge() {
         let mut s = state();
+        assert!(!footer(&mut s).contains("M マージ"));
         s.tab = Tab::Review;
         s.review.table.select(Some(0));
-        assert!(!footer(&mut s).contains("M マージ"));
         s.review.prs[0].my_review.as_mut().unwrap().assigned = true;
-        assert!(footer(&mut s).contains("Enter checkout  c コピー  M マージ"));
+        assert!(!footer(&mut s).contains("M マージ"));
     }
 
     /// フッターは優先度の低いものから順に足して, 上書きされることも見る
@@ -1069,6 +1061,31 @@ mod tests {
             .filter(|l| (8..22).contains(&at(l, 0..2)) && (40..120).contains(&at(l, 3..6)))
             .collect();
         insta::assert_snapshot!("merge_menu_styles", popup.join("\n"));
+    }
+
+    /// PR ビューのフッターの M は自分がマージしてよい PR (自分タブか, レビュータブで assignee) のときだけ出す.
+    /// 確認画面を開いたら PR ビューのフッターに操作の案内を出す
+    #[test]
+    fn pr_view_merge_key() {
+        let mut s = state();
+        let other = s.review.prs[0].clone();
+        s.push(PrView::new(&other));
+        assert!(!footer(&mut s).contains("M マージ"));
+        s.review.prs[0].my_review.as_mut().unwrap().assigned = true;
+        assert!(footer(&mut s).contains("M マージ"));
+        s.pop();
+
+        let mine = s.mine.prs[0].clone();
+        s.push(PrView::new(&mine));
+        assert!(footer(&mut s).contains("M マージ"));
+        s.push(MergeMenu {
+            number: mine.number,
+            head_oid: mine.head_ref_oid.clone(),
+        });
+        assert_eq!(footer(&mut s).trim_end(), MERGE_HINT);
+        s.pop();
+        s.busy = Some("#1 を squash でマージしている…".into());
+        assert_eq!(footer(&mut s).trim_end(), " #1 を squash でマージしている…");
     }
 
     /// 承認済みで CI も通っていれば注意点は出さない. 方法は取得中

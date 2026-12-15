@@ -68,9 +68,11 @@ expression: styles(&term)
 29  93 " レビュー  " fg=Indexed(245)
 29 104 "e" fg=Cyan
 29 105 " 説明を編集  " fg=Indexed(245)
-29 118 "o" fg=Cyan
-29 119 " ブラウザ  " fg=Indexed(245)
-29 130 "r" fg=Cyan
-29 131 " 更新  " fg=Indexed(245)
-29 138 "q" fg=Cyan
-29 139 " 戻る  " fg=Indexed(245)
+29 118 "M" fg=Cyan
+29 119 " マージ  " fg=Indexed(245)
+29 128 "o" fg=Cyan
+29 129 " ブラウザ  " fg=Indexed(245)
+29 140 "r" fg=Cyan
+29 141 " 更新  " fg=Indexed(245)
+29 148 "q" fg=Cyan
+29 149 " 戻る  " fg=Indexed(245)

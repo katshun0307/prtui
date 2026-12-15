@@ -10,6 +10,9 @@ use crate::domain::merge::merge_warnings;
 
 /// 一覧の上に出すマージの確認画面. PR のタイトルとブランチ, 注意点 (yellow), 方法のキーを並べる.
 /// 既定の方法 (Enter) は bold にして `(Enter)` を付ける
+/// 確認画面を開いている間のフッター. 一覧と PR ビューで共有する
+pub(super) const MERGE_HINT: &str = " 方法のキーでマージ  Enter 前回と同じ方法  他のキーで取りやめ";
+
 pub(super) fn draw_merge_menu(f: &mut Frame, state: &AppState, area: Rect) {
     let (Some(menu), Some(pr)) = (state.merge_menu(), state.merge_pr()) else {
         return;

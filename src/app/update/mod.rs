@@ -11,7 +11,6 @@ use crate::domain::copy::{copy_items, issue_copy_items};
 use crate::domain::devin::review_url;
 use crate::domain::linear::{issue_url, linear_issue_key};
 use crate::domain::op::PrOp;
-use crate::domain::pr::Pr;
 
 mod chat;
 mod claude;
@@ -162,10 +161,8 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
     if state.searching {
         return search::search_key(state, key);
     }
-    // 自分が assignee の PR はマージを任されているので, author でなくても M を通す
     if state.tab.is_readonly()
-        && let KeyCode::Char(c @ ('u' | 'O' | 'D' | 'X' | 'R' | 'a' | 'M')) = key.code
-        && !(c == 'M' && state.selected().is_some_and(Pr::assigned_to_me))
+        && let KeyCode::Char(c @ ('u' | 'O' | 'D' | 'X' | 'R' | 'a')) = key.code
     {
         state.error(format!(
             "{c} は{}タブでは使えない",
@@ -198,7 +195,11 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Char('X') => request_state(state, PrOp::Close),
         KeyCode::Char('R') => reviewer::open_reviewers(state),
         KeyCode::Char('a') => label::open_labels(state),
-        KeyCode::Char('M') => merge::open_merge(state),
+        // 説明とコメントを読んでからマージするよう, マージは PR ビューでだけ受ける
+        KeyCode::Char('M') => {
+            state.error("M は PR ビュー (p) で使う".into());
+            vec![]
+        }
         KeyCode::Char('j') | KeyCode::Down => {
             state.list_mut().move_by(1);
             vec![]
@@ -740,7 +741,7 @@ mod tests {
         let mut s = review_state(vec![], vec![pr(10)]);
         s.local.reviewers = vec!["alice".into()];
         handle_key(&mut s, key('2'));
-        for c in ['u', 'O', 'D', 'X', 'R', 'a', 'M'] {
+        for c in ['u', 'O', 'D', 'X', 'R', 'a'] {
             assert!(handle_key(&mut s, key(c)).is_empty(), "{c}");
             assert_eq!(
                 message(&s),
@@ -836,7 +837,7 @@ mod tests {
         let mut s = custom_state(vec![pr(1)], vec![pr(20)]);
         s.local.reviewers = vec!["alice".into()];
         handle_key(&mut s, key('3'));
-        for c in ['u', 'O', 'D', 'X', 'R', 'M'] {
+        for c in ['u', 'O', 'D', 'X', 'R'] {
             assert!(handle_key(&mut s, key(c)).is_empty(), "{c}");
             assert_eq!(
                 message(&s),

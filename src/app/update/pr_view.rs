@@ -7,6 +7,8 @@ use crate::app::state::{AppState, Composing, PrPage, PrView};
 use crate::domain::conversation::{ReviewAction, editable_body, same_body};
 use crate::domain::diff::jump_file;
 
+use super::merge;
+
 /// 選択中の PR の PR ビューを開いて説明とコメントを取る. どのタブでも開ける
 pub(super) fn open_pr_view(state: &mut AppState) -> Vec<Effect> {
     let Some(p) = state.selected() else {
@@ -19,7 +21,7 @@ pub(super) fn open_pr_view(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// PR ビューのキー. スクロール, ページの切り替え (`d`), ブラウザ, 取り直し, レビュー (`!`),
-/// 説明の編集 (`e`), 戻る (`Esc`/`q`. diff のページなら説明とコメントのページへ, でなければ閉じる). 説明とコメントのページではスレッドの選択 (`]`/`[`) と解決 (`x`),
+/// 説明の編集 (`e`), マージ (`M`), 戻る (`Esc`/`q`. diff のページなら説明とコメントのページへ, でなければ閉じる). 説明とコメントのページではスレッドの選択 (`]`/`[`) と解決 (`x`),
 /// diff のページでは横のスクロールとファイルの移動もする
 pub(super) fn pr_view_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
     let approve_body = state.local.approve_body.clone();
@@ -80,6 +82,10 @@ pub(super) fn pr_view_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             view.error = None;
         }
         KeyCode::Char('e') if !view.is_sending() => return edit_body(view),
+        KeyCode::Char('M') if !view.is_sending() => {
+            let n = view.number;
+            return merge::open_merge(state, n);
+        }
         KeyCode::Char('r') => return refetch(view),
         // 直前の画面に戻る. diff のページからは説明とコメントのページへ
         KeyCode::Esc | KeyCode::Char('q') if view.page == PrPage::Diff => {
